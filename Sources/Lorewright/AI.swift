@@ -30,17 +30,32 @@ enum Claude {
         return nil
     }
 
+    /// Where planning sessions live. Fixed (not the novel's folder) so renaming a novel never loses its session.
+    static let sessionDir: URL = {
+        let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Lorewright/Sessions")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    struct Session { var id: String; var fresh: Bool }
+
     /// One lean, tool-less call. The prompt goes through stdin so size is no issue.
-    static func run(system: String, prompt: String) async throws -> String {
+    /// With `session`, earlier turns come from Claude's prompt cache (`--resume`) instead of being sent again.
+    /// With `schema`, the reply is the structured output as a JSON string.
+    static func run(system: String, prompt: String, session: Session? = nil, schema: String? = nil, effort: String? = nil) async throws -> String {
         guard let exe = find() else { throw Failure(errorDescription: "Claude wasn't found. Install the Claude desktop app, or set the path in Settings.") }
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = exe
-                p.currentDirectoryURL = FileManager.default.temporaryDirectory
-                p.arguments = ["-p", "--output-format", "json", "--model", model, "--tools", "",
-                               "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-                               "--system-prompt", system]
+                p.currentDirectoryURL = session == nil ? FileManager.default.temporaryDirectory : sessionDir
+                var args = ["-p", "--output-format", "json", "--model", model, "--tools", "",
+                            "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+                            "--system-prompt", system]
+                if let schema { args += ["--json-schema", schema] }
+                if let effort { args += ["--effort", effort] }
+                if let s = session { args += s.fresh ? ["--session-id", s.id] : ["--resume", s.id] } else { args += ["--no-session-persistence"] }
+                p.arguments = args
                 var env = ProcessInfo.processInfo.environment
                 env["PATH"] = (env["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
                 p.environment = env
@@ -54,8 +69,11 @@ enum Claude {
                 g.enter(); DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); g.leave() }
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 g.wait(); p.waitUntilExit()
-                if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let r = o["result"] as? String {
-                    if (o["is_error"] as? Bool) == true { cont.resume(throwing: Failure(errorDescription: r)) } else { cont.resume(returning: r) }
+                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                if schema != nil, let so = o?["structured_output"], let d = try? JSONSerialization.data(withJSONObject: so), let str = String(data: d, encoding: .utf8) {
+                    cont.resume(returning: str)
+                } else if let o, let r = o["result"] as? String {
+                    if (o["is_error"] as? Bool) == true || schema != nil { cont.resume(throwing: Failure(errorDescription: r.isEmpty ? "Claude's answer couldn't be read." : String(r.prefix(300)))) } else { cont.resume(returning: r) }
                 } else {
                     let msg = String(data: errData, encoding: .utf8) ?? ""
                     cont.resume(throwing: Failure(errorDescription: msg.isEmpty ? "Claude returned nothing (exit \(p.terminationStatus))." : String(msg.prefix(300))))
@@ -106,11 +124,11 @@ enum AppleAI {
     static func pitch(_ prompt: String) async throws -> (pick: Int?, text: String) {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
-            let s = LanguageModelSession(instructions: "You are Siri, a second brainstorming voice helping a novelist plan a fantasy book alongside another AI. You get a question and four numbered options. Start with exactly 'Pick N:' where N is the option you would choose, then in at most 45 words say why and add one concrete twist or combination none of the options has. Plain sentences, no lists, no praise.")
+            let s = LanguageModelSession(instructions: "You are Siri, a second brainstorming voice helping a novelist plan a fantasy book alongside another AI. You get a question and four numbered options. Start with the word Pick and the number of the option you would choose, for example 'Pick 3:', then in at most 45 words say why and add one concrete twist or combination none of the options has. Plain sentences, no lists, no praise.")
             let r = try await s.respond(to: String(prompt.prefix(3200))).content.trimmingCharacters(in: .whitespacesAndNewlines)
             var pick: Int?
-            if let m = r.range(of: #"(?i)pick\s*#?\s*(\d)"#, options: .regularExpression), let d = r[m].last(where: \.isNumber) { pick = Int(String(d)) }
-            let text = r.replacingOccurrences(of: #"^(?i)pick\s*#?\s*\d\s*[:.\-–—]?\s*"#, with: "", options: .regularExpression)
+            if let m = r.range(of: #"(?i)pick\s*(n\s*)?[:#=]?\s*(\d)"#, options: .regularExpression), let d = r[m].last(where: \.isNumber) { pick = Int(String(d)) }
+            let text = r.replacingOccurrences(of: #"^(?i)pick\s*(n\s*)?[:#=]?\s*\d\s*[:.\-–—]?\s*"#, with: "", options: .regularExpression)
             return (pick, text)
         }
         #endif

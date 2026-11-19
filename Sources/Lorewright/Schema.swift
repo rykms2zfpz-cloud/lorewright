@@ -101,6 +101,7 @@ extension Knowledge {
         "setups": ["### 5.1", "### 5.9"],
         "chapters": ["### 5.5", "### 5.6", "### 5.7", "### 10.7"],
         "events": ["### ✅ Worldbuilding", "### 4.2"],
+        "title": ["### 10.8", "## 7."],
     ]
 
     private static var researchCache: [String: String] = [:]

@@ -5,18 +5,20 @@ import AppKit
 
 struct WelcomeView: View {
     @EnvironmentObject var store: ProjectStore
-    @State private var title = ""
+    @State private var spark = ""
+    @State private var toDelete: URL?
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 Image(systemName: "books.vertical.fill").font(.system(size: 44)).foregroundStyle(Theme.gradient)
                 Text("Lorewright").font(.system(size: 40, weight: .bold, design: .serif))
-                Text("Plan a fantasy web novel until no hole is left. Claude brainstorms with you, step by step, and you leave with a finished story bible, a timeline of the moments that break the story open, and a voice that matches your sample.")
+                Text("Plan a fantasy web novel until no hole is left. Claude asks one small question at a time and builds the story bible with you. The title comes last, once you know what the book is.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    TextField("Working title", text: $title).textFieldStyle(.roundedBorder).onSubmit { store.create(title: title) }
-                    Button("Start") { store.create(title: title) }.buttonStyle(.borderedProminent).controlSize(.large)
-                }
+                Text("Your spark (optional)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
+                TextField("A scene, a character, a “what if”… or leave it empty", text: $spark, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(2...5).onSubmit { store.create(spark: spark) }
+                Button { store.create(spark: spark) } label: { Label("Start a new novel", systemImage: "sparkles").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
                 Spacer()
             }
             .padding(40).frame(width: 440)
@@ -26,16 +28,30 @@ struct WelcomeView: View {
                 if store.projectList.isEmpty { Text("Nothing yet.").foregroundStyle(.secondary) }
                 ScrollView { VStack(spacing: 8) {
                     ForEach(store.projectList, id: \.self) { u in
-                        Button { store.open(u) } label: {
-                            HStack { Image(systemName: "book.closed.fill").foregroundStyle(Theme.accent); Text(u.lastPathComponent); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.tertiary) }
-                                .card(12)
-                        }.buttonStyle(.plain)
+                        HStack(spacing: 8) {
+                            Button { store.open(u) } label: {
+                                HStack {
+                                    Image(systemName: "book.closed.fill").foregroundStyle(Theme.accent)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(ProjectStore.title(of: u))
+                                        let sub = ProjectStore.subtitle(of: u)
+                                        if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                                    }
+                                    Spacer(); Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                }
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            Button { toDelete = u } label: { Image(systemName: "trash") }.buttonStyle(.borderless).foregroundStyle(.secondary).help("Move this novel to the Trash")
+                        }.card(12)
                     }
                 } }
                 Spacer()
             }.padding(40).frame(maxWidth: .infinity)
         }
         .onAppear { store.refreshList() }
+        .confirmationDialog("Move “\(toDelete.map { ProjectStore.title(of: $0) } ?? "")” to the Trash?", isPresented: Binding(get: { toDelete != nil }, set: { if !$0 { toDelete = nil } })) {
+            Button("Move to Trash", role: .destructive) { if let u = toDelete { store.trash(u) }; toDelete = nil }
+        } message: { Text("The whole story bible goes to the Trash. You can put it back from there until you empty it.") }
     }
 }
 
@@ -50,7 +66,7 @@ struct MainView: View {
             if let step = Schema.step(store.selectedStep) { StepView(step: step).id(step.id) }
         }
         .inspector(isPresented: $store.showMuse) { MuseView().inspectorColumnWidth(min: 260, ideal: 300, max: 440) }
-        .navigationTitle(store.project?.title ?? "Lorewright")
+        .navigationTitle(store.project.map { $0.title == ProjectStore.untitled ? "New novel" : $0.title } ?? "Lorewright")
         .toolbar {
             ToolbarItem(placement: .navigation) { Button { store.close() } label: { Label("All novels", systemImage: "chevron.backward") } }
             ToolbarItem { Button { store.showMuse.toggle() } label: { Label("Muse", systemImage: "bubble.left.and.text.bubble.right") }.help("Chat with Claude about this step") }
@@ -131,9 +147,10 @@ struct StepView: View {
     @State private var showStyleLab = false
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                header
+                header.id("top")
                 switch step.special {
                 case "checks": ChecksView()
                 case "export": ExportView()
@@ -160,6 +177,8 @@ struct StepView: View {
             .padding(.horizontal, 32).padding(.vertical, 26).frame(maxWidth: guided ? 860 : 900).frame(maxWidth: .infinity)
         }
         .background(guided ? AnyShapeStyle(LinearGradient(colors: [Theme.accent.opacity(0.06), Theme.accent2.opacity(0.03), .clear], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear))
+        .onChange(of: store.guideRef) { withAnimation { proxy.scrollTo("top", anchor: .top) } }
+        }
         .onAppear { store.ensureEntry(step) }
         .sheet(isPresented: $showDraft) { DraftSeedSheet(step: step) }
     }

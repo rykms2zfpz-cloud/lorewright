@@ -38,6 +38,10 @@ struct Project: Codable {
     var samples: [SampleInfo] = []
     var claudeReview: [Issue] = []
     var sealed = false
+    var planSession: String?          // Claude planning conversation (resumed every turn)
+    var planIntroduced: [String] = [] // "step" and "step:entry" the session already got research / field lists for
+    var planCard: PlanCard?           // the question on screen, so reopening needs no call
+    var spark: String?                // the author's first idea, given when starting
 
     init(title: String) { self.title = title }
 
@@ -50,10 +54,14 @@ struct Project: Codable {
         samples = try c.decodeIfPresent([SampleInfo].self, forKey: .samples) ?? []
         claudeReview = try c.decodeIfPresent([Issue].self, forKey: .claudeReview) ?? []
         sealed = try c.decodeIfPresent(Bool.self, forKey: .sealed) ?? false
+        planSession = try c.decodeIfPresent(String.self, forKey: .planSession)
+        planIntroduced = try c.decodeIfPresent([String].self, forKey: .planIntroduced) ?? []
+        planCard = try c.decodeIfPresent(PlanCard.self, forKey: .planCard)
+        spark = try c.decodeIfPresent(String.self, forKey: .spark)
     }
 }
 
-struct FieldRef: Hashable {
+struct FieldRef: Hashable, Codable {
     var step: String
     var entry: UUID
     var key: String
@@ -79,9 +87,25 @@ struct ProposalItem: Identifiable {
 
 struct MuseMessage: Identifiable { let id = UUID(); var mine: Bool; var text: String }
 
+/// One small planning question as Claude asked it (persisted).
+struct PlanCard: Codable, Hashable {
+    var ref: FieldRef
+    var question: String
+    var problem: String
+    var multi: Bool
+    var react: String
+    var options: [PlanOption]
+}
+struct PlanOption: Codable, Hashable { var title: String; var detail: String }
+
 /// Claude's four ideas for one field plus Siri's pitch. Cached per field so going back costs nothing.
 struct IdeaSet {
     var items: [Suggestion] = []
+    var question = ""      // the small question Claude asks (planning session)
+    var problem = ""       // why it matters for this story
+    var react = ""         // Claude's reaction to the previous answer
+    var multi = false
+    var picked: [Int] = []     // sent to Claude, waiting for the turn
     var busy = false
     var error: String?
     var steer = ""
@@ -126,6 +150,11 @@ final class ProjectStore: ObservableObject {
     @Published var answerNotes: [FieldRef: AnswerNote] = [:]
     @Published var checkingRefs: Set<FieldRef> = []
     @Published var recentNoteRef: FieldRef?
+    @Published var planBusy = false
+    @Published var planError: String?
+    var planTurnRef: FieldRef?
+    var editedRefs: Set<FieldRef> = []
+    var museSession: String?
     @Published var guideKey: [String: String] = [:]   // step id -> field key the guide is on
     @Published var guideDone: [String: Bool] = [:]    // step id -> guide shows the "step finished" card
     @Published var holes: [FieldRef: String] = [:]
@@ -154,16 +183,22 @@ final class ProjectStore: ObservableObject {
                       (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
     }
 
-    func create(title: String) {
-        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = clean.isEmpty ? "Untitled Novel" : clean
+    static let untitled = "Untitled Novel"
+
+    /// A new novel starts without a title: it is the last question of the plan. The spark (optional) seeds the first questions.
+    func create(spark: String = "") {
+        let name = Self.untitled
         var dir = Self.home.appendingPathComponent(name.replacingOccurrences(of: "/", with: "-"))
         var n = 2
         while FileManager.default.fileExists(atPath: dir.path) { dir = Self.home.appendingPathComponent("\(name) \(n)"); n += 1 }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         projectDir = dir
-        project = Project(title: name)
+        var p = Project(title: name)
+        let sp = spark.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sp.isEmpty { p.spark = sp }
+        project = p
         selectedStep = Schema.steps.first?.id ?? "concept"
+        holes = [:]; ideaSets = [:]; answerNotes = [:]; editedRefs = []; museSession = nil; planError = nil; guideKey = [:]; guideDone = [:]; offlineIssues = []; museMessages = []
         flushSave()
         refreshList()
     }
@@ -174,10 +209,42 @@ final class ProjectStore: ObservableObject {
         projectDir = dir
         project = p
         selectedStep = Schema.steps.first?.id ?? "concept"
-        holes = [:]; ideaSets = [:]; answerNotes = [:]; guideKey = [:]; guideDone = [:]; offlineIssues = []; museMessages = []
+        holes = [:]; ideaSets = [:]; answerNotes = [:]; editedRefs = []; museSession = nil; planError = nil; guideKey = [:]; guideDone = [:]; offlineIssues = []; museMessages = []; restorePlanCard()
     }
 
-    func close() { flushSave(); project = nil; projectDir = nil; refreshList() }
+    func close() { flushSave(); renameFolderToTitle(); project = nil; projectDir = nil; refreshList() }
+
+    /// Once the book has a title, its folder takes the same name (never overwriting another folder).
+    func renameFolderToTitle() {
+        guard let p = project, let dir = projectDir, p.title != Self.untitled else { return }
+        let name = p.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, dir.lastPathComponent != name else { return }
+        let target = Self.home.appendingPathComponent(name)
+        guard !FileManager.default.fileExists(atPath: target.path) else { return }
+        if (try? FileManager.default.moveItem(at: dir, to: target)) != nil { projectDir = target }
+    }
+
+    /// The title stored in a project folder (the folder name may still be "Untitled Novel 2").
+    static func title(of dir: URL) -> String {
+        guard let d = try? Data(contentsOf: dir.appendingPathComponent("project.json")),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let t = o["title"] as? String else { return dir.lastPathComponent }
+        return t == untitled ? "Untitled novel" : t
+    }
+
+    /// A line under the title in the novel list: the logline (or the spark) so untitled books can be told apart.
+    static func subtitle(of dir: URL) -> String {
+        guard let d = try? Data(contentsOf: dir.appendingPathComponent("project.json")), let p = try? JSONDecoder.iso.decode(Project.self, from: d) else { return "" }
+        let log = p.entries["concept"]?.first?.values["logline"] ?? ""
+        return (log.isEmpty ? p.spark ?? "" : log).replacingOccurrences(of: "\n", with: " ")
+    }
+
+    /// Moves a novel to the Trash (it can be put back from there).
+    func trash(_ dir: URL) {
+        if projectDir == dir { project = nil; projectDir = nil }
+        do { try FileManager.default.trashItem(at: dir, resultingItemURL: nil); say("Moved “\(dir.lastPathComponent)” to the Trash.") }
+        catch { say("Couldn't move it to the Trash: \(error.localizedDescription)") }
+        refreshList()
+    }
 
     private func scheduleSave() {
         saveTask?.cancel()
@@ -238,12 +305,16 @@ final class ProjectStore: ObservableObject {
         guard let i = project?.entries[r.step]?.firstIndex(where: { $0.id == r.entry }) else { return }
         if r.key == nameKey { project?.entries[r.step]?[i].name = v.trimmingCharacters(in: .whitespacesAndNewlines); return }
         project?.entries[r.step]?[i].values[r.key] = v
+        if r.step == "title", r.key == "title" {
+            let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            project?.title = t.isEmpty ? Self.untitled : t
+        }
         if holes[r] != nil, wordCount(v) > 6 { holes[r] = nil }
         if answerNotes[r] != nil { answerNotes[r] = nil }
     }
 
     func binding(_ r: FieldRef) -> Binding<String> {
-        Binding(get: { self.value(r) }, set: { self.setValue(r, $0) })
+        Binding(get: { self.value(r) }, set: { self.setValue(r, $0); self.editedRefs.insert(r) })
     }
 
     func setName(_ step: String, _ id: UUID, _ v: String) {
@@ -252,7 +323,7 @@ final class ProjectStore: ObservableObject {
     }
 
     func nameBinding(_ step: String, _ id: UUID) -> Binding<String> {
-        Binding(get: { self.entries(step).first { $0.id == id }?.name ?? "" }, set: { self.setName(step, id, $0) })
+        Binding(get: { self.entries(step).first { $0.id == id }?.name ?? "" }, set: { self.setName(step, id, $0); self.editedRefs.insert(FieldRef(step: step, entry: id, key: nameKey)) })
     }
 
     // MARK: progress

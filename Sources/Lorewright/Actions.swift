@@ -11,7 +11,7 @@ extension ProjectStore {
     /// Everything known so far, trimmed. Entry names first so cross-references stay consistent.
     func digest(cap: Int = 14000, fieldCap: Int = 260) -> String {
         guard let p = project else { return "" }
-        var out = "BOOK: \(p.title)\n"
+        var out = "BOOK: \(p.title == ProjectStore.untitled ? "(title chosen last)" : p.title)\n"
         let reg = registry()
         if !reg.isEmpty { out += "REGISTRY (canonical names): " + reg.map { "\($0.0) (\($0.1))" }.joined(separator: "; ") + "\n" }
         for step in Schema.steps where !step.fields.isEmpty {
@@ -324,28 +324,32 @@ extension ProjectStore {
         museMessages.append(MuseMessage(mine: true, text: text))
         museBusy = true
         let step = Schema.step(selectedStep)
-        let history = museMessages.suffix(7).dropLast().map { ($0.mine ? "Author: " : "You: ") + $0.text }.joined(separator: "\n")
         var focus = ""
         if let r = guideRef, let f = fieldDef(r) {
-            focus = "THE QUESTION ON SCREEN: \(label(r)) — \(f.hint)\nCURRENT ANSWER: \(value(r).isEmpty ? "(empty)" : String(value(r).prefix(600)))\n"
-            if let items = ideaSets[r]?.items, !items.isEmpty {
-                focus += "IDEAS ON SCREEN (the author may refer to them by number):\n" + items.enumerated().map { "\($0.offset + 1). \($0.element.title): \($0.element.text.prefix(400))" }.joined(separator: "\n") + "\n"
+            let set = ideaSets[r]
+            focus = "ON SCREEN: \(label(r)) — \(f.hint)\n" + (set?.question.isEmpty == false ? "Question: \(set!.question)\n" : "")
+                + "In the bible so far: \(value(r).isEmpty ? "(empty)" : String(value(r).prefix(500)))\n"
+            if let items = set?.items, !items.isEmpty {
+                focus += "Options on screen (the author may refer to them by number):\n" + items.enumerated().map { "\($0.offset + 1). \($0.element.title): \($0.element.text)" }.joined(separator: "\n") + "\n"
             }
-            if let siri = ideaSets[r]?.siri { focus += "SIRI'S PITCH: \(siri)\n" }
+            if let siri = set?.siri { focus += "Siri said: \(siri)\n" }
         }
-        let prompt = """
-        The author is working on the step "\(step?.title ?? "")". \(step?.intro ?? "")
-        \(focus)
-        \(digest(cap: 10000))
-        \(history.isEmpty ? "" : "CONVERSATION SO FAR\n\(history)\n")
-        AUTHOR: \(text)
-
-        Answer as their brainstorming partner: short and concrete. Offer 2-3 specific options or one sharp question. If they ask you to combine or rework ideas for the question on screen, write the finished answer text so it can be pasted straight in. No preamble.
-        """
+        // Muse keeps its own conversation: the bible goes in once, later messages only carry what is on screen.
+        let fresh = museSession == nil
+        let id = museSession ?? UUID().uuidString.lowercased()
+        let prompt = (fresh ? "THE BIBLE SO FAR\n\(digest(cap: 10000))\n\n" : "")
+            + "The author is on the step \"\(step?.title ?? "")\".\n\(focus)\nAUTHOR: \(text)\n\n"
+            + "Answer as their brainstorming partner: short and concrete. Offer 2-3 specific options or one sharp question. If they ask you to combine or rework options for the question on screen, write the finished answer text so it can be pasted straight in. No preamble."
         Task {
             defer { museBusy = false }
-            do { museMessages.append(MuseMessage(mine: false, text: try await claude(prompt).trimmingCharacters(in: .whitespacesAndNewlines))) }
-            catch { museMessages.append(MuseMessage(mine: false, text: "⚠︎ " + error.localizedDescription)) }
+            do {
+                let r = try await Claude.run(system: systemPrompt(), prompt: prompt, session: .init(id: id, fresh: fresh))
+                museSession = id
+                museMessages.append(MuseMessage(mine: false, text: r.trimmingCharacters(in: .whitespacesAndNewlines)))
+            } catch {
+                museSession = nil
+                museMessages.append(MuseMessage(mine: false, text: "⚠︎ " + error.localizedDescription))
+            }
         }
     }
 

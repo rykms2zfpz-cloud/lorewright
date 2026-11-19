@@ -67,7 +67,9 @@ struct GuideView: View {
             if let r = store.recentNoteRef, r.step == step.id, r != store.guideRef, let n = store.answerNotes[r] {
                 NoteBanner(ref: r, note: n, step: step)
             }
-            if store.currentEntry(step) == nil {
+            if store.currentEntry(step) == nil && !step.repeating {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 200).onAppear { store.ensureEntry(step) }
+            } else if store.currentEntry(step) == nil {
                 emptyCard
             } else if let r = store.guideRef, r.step == step.id {
                 QuestionCard(step: step, ref: r).id(r)
@@ -131,57 +133,60 @@ struct QuestionCard: View {
     @State private var comment = ""
     @State private var editing = false
     @State private var editStart = ""
+    @State private var selected: Set<Int> = []
     @FocusState private var commentFocused: Bool
 
     var field: FieldDef? { store.fieldDef(ref) }
-    var set: IdeaSet? { store.ideaSets[ref] }
+    var cardSet: IdeaSet? { store.ideaSets[ref] }
+    var busy: Bool { cardSet?.busy == true }
 
     var body: some View {
         let keys = store.guideKeys(step)
         let idx = keys.firstIndex(of: ref.key) ?? 0
         let answer = store.value(ref)
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             // Where you are
             HStack(spacing: 10) {
-                Text("Question \(idx + 1) of \(keys.count)").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).fixedSize()
+                Text(field?.label ?? "").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent).fixedSize()
                 QuestionDots(step: step, keys: keys, current: ref.key)
                 Spacer()
-                if let e = store.currentEntry(step), step.repeating, !e.name.isEmpty { Text(e.name).font(.caption).foregroundStyle(.secondary) }
+                Text("\(idx + 1)/\(keys.count)").font(.caption2).foregroundStyle(.tertiary)
             }
-            // The question
+            if let r = cardSet?.react, !r.isEmpty, !busy { ReactBubble(text: r) }
+            // The question: Claude's small question, or the field itself while it is coming
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(field?.label ?? "").font(.system(size: 26, weight: .bold, design: .serif))
-                    if field?.required == true { Text("required").font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 1).background(Capsule().fill(Color.primary.opacity(0.07))) }
-                }
-                Text(field?.hint ?? "").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(cardSet?.question.isEmpty == false ? cardSet!.question : field?.label ?? "")
+                    .font(.system(size: cardSet?.question.isEmpty == false ? 23 : 26, weight: .bold, design: .serif)).fixedSize(horizontal: false, vertical: true)
+                Text(cardSet?.problem.isEmpty == false ? cardSet!.problem : field?.hint ?? "").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let q = store.holes[ref] {
                 Label(q, systemImage: "questionmark.circle.fill").font(.callout).padding(10).frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Theme.warn.opacity(0.13)))
             }
             answerBox(answer)
-            ideas(answer)
+            options(answer)
             siriBubble
-            commentBox(answer)
-            footer(idx: idx, count: keys.count, answered: store.isAnswered(ref))
+            commentBox
+            footer(idx: idx, answered: store.isAnswered(ref))
         }
         .padding(24).popupCard()
         .onAppear { if store.guideKey[step.id] != ref.key { store.guideKey[step.id] = ref.key } }
+        .onChange(of: cardSet?.question ?? "") { selected = [] }
         .task(id: ref) {
-            // Ask Claude straight away for empty questions; answered ones wait for a click (saves tokens).
-            try? await Task.sleep(nanoseconds: 450_000_000)
-            guard !Task.isCancelled, store.ideaSets[ref] == nil, store.value(ref).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            store.brainstorm(ref, popover: false)
+            // A planning turn is a few seconds; ask at once for empty fields. Answered ones wait for "Refine".
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled, store.ideaSets[ref]?.items.isEmpty ?? true, !(store.ideaSets[ref]?.busy ?? false),
+                  !store.isAnswered(ref), !store.planBusy else { return }
+            store.planAsk(ref)
         }
     }
 
-    // Current answer, always reachable and editable.
+    // What the bible holds for this field so far; it grows with every small answer.
     @ViewBuilder func answerBox(_ answer: String) -> some View {
         if !answer.isEmpty || editing {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Your answer").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("In the bible so far").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     let tells = Tells.count(answer)
                     if tells >= 2 { Label("AI-like ×\(tells)", systemImage: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(Theme.warn) }
                     Spacer()
@@ -207,40 +212,45 @@ struct QuestionCard: View {
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.good.opacity(0.25)))
         }
         if store.checkingRefs.contains(ref) {
-            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking your answer against the research and the bible…").font(.caption).foregroundStyle(.secondary) }
+            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking your answer…").font(.caption).foregroundStyle(.secondary) }
         }
         if let n = store.answerNotes[ref] { NoteView(ref: ref, note: n) }
     }
 
-    @ViewBuilder func ideas(_ answer: String) -> some View {
-        if let s = set, s.busy {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(s.steer.isEmpty ? "Claude is thinking up four ideas…" : "Rethinking with your comment…").foregroundStyle(.secondary) }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    ForEach(0..<4, id: \.self) { _ in RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.05)).frame(height: 120) }
+    @ViewBuilder func options(_ answer: String) -> some View {
+        let items = cardSet?.items ?? []
+        if busy && items.isEmpty {
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Claude is thinking of a question…").foregroundStyle(.secondary) }
+                .frame(maxWidth: .infinity, minHeight: 90)
+        } else if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10, alignment: .top), GridItem(.flexible(), spacing: 10, alignment: .top)], spacing: 10) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                        IdeaChoice(number: i + 1, item: item, siriPick: cardSet?.siriPick == i,
+                                   selected: selected.contains(i) || (busy && cardSet?.picked.contains(i) == true), dimmed: busy && !(cardSet?.picked.contains(i) ?? false),
+                                   toggle: { if selected.contains(i) { selected.remove(i) } else { selected.insert(i) } },
+                                   use: { send(picked: [i], comment: comment) })
+                        .disabled(busy)
+                    }
+                }
+                if busy {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(cardSet?.picked.isEmpty == false ? "Noting that, next question coming…" : "Working on it…").foregroundStyle(.secondary) }
+                } else if !selected.isEmpty {
+                    Text(selected.count > 1 ? "Combining \(selected.count) options. Add a comment if you like, then Send." : "Tap more cards to combine them, or press Send.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-        } else if let s = set, !s.items.isEmpty {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)], spacing: 12) {
-                ForEach(Array(s.items.enumerated()), id: \.element.id) { i, item in
-                    IdeaChoice(number: i + 1, item: item, siriPick: s.siriPick == i, long: field?.long == true,
-                               use: { choose(item.text) },
-                               add: { let c = store.value(ref); store.setValue(ref, c.isEmpty ? item.text : c + "\n\n" + item.text); editing = true },
-                               more: { store.brainstorm(ref, steer: "More like this one, with variations: \(item.text)", popover: false) })
-                }
-            }
-            if let e = s.error { Text(e).font(.callout).foregroundStyle(Theme.bad) }
-        } else if let e = set?.error {
-            HStack { Text(e).font(.callout).foregroundStyle(Theme.bad); Spacer(); Button("Try again") { store.brainstorm(ref, popover: false) } }
+        } else if let e = store.planError ?? cardSet?.error {
+            HStack { Text(e).font(.callout).foregroundStyle(Theme.bad).lineLimit(3); Spacer(); Button("Try again") { store.planAsk(ref) } }
         } else {
-            Button { store.brainstorm(ref, popover: false) } label: {
-                Label(answer.isEmpty ? "Show me four ideas" : "Show me four ideas to sharpen this", systemImage: "sparkles").frame(maxWidth: .infinity).padding(.vertical, 4)
-            }.controlSize(.large).disabled(store.busyLabel != nil)
+            Button { store.planAsk(ref) } label: {
+                Label(answer.isEmpty ? "Ask me about this" : "Refine this with Claude", systemImage: "sparkles").frame(maxWidth: .infinity).padding(.vertical, 4)
+            }.controlSize(.large).disabled(store.planBusy)
         }
     }
 
     @ViewBuilder var siriBubble: some View {
-        if let s = set, s.siriBusy || s.siri != nil {
+        if let s = cardSet, s.siriBusy || s.siri != nil {
             HStack(alignment: .top, spacing: 10) {
                 SiriOrb().frame(width: 26, height: 26)
                 VStack(alignment: .leading, spacing: 3) {
@@ -261,36 +271,38 @@ struct QuestionCard: View {
         }
     }
 
-    // Your comment: steer Claude, ask Siri, or answer in your own words.
-    func commentBox(_ answer: String) -> some View {
+    // Your comment: answer in your own words, steer the options, or talk it through.
+    var commentBox: some View {
         let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasIdeas = !(set?.items.isEmpty ?? true)
+        let hasIdeas = !(cardSet?.items.isEmpty ?? true)
         return VStack(alignment: .leading, spacing: 8) {
-            TextField(hasIdeas ? "Comment: “mix 2 and 4”, “darker”, “tie it to the guild”… or type your own answer" : "Your thoughts, a steer for Claude, or your own answer…",
-                      text: $comment, axis: .vertical)
+            TextField(hasIdeas ? "Your answer or comment: “2 but darker”, “none of these, it's a debt”…" : "Your thoughts or your own answer…", text: $comment, axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(1...5).focused($commentFocused)
                 .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(commentFocused ? Theme.accent.opacity(0.6) : Color.primary.opacity(0.1)))
-                .onSubmit { if !trimmed.isEmpty { rethink(trimmed) } }
+                .onSubmit { if !trimmed.isEmpty || !selected.isEmpty { send(picked: Array(selected), comment: trimmed) } }
             ViewThatFits(in: .horizontal) {
                 commentButtons(trimmed, hasIdeas: hasIdeas, icons: false)
                 commentButtons(trimmed, hasIdeas: hasIdeas, icons: true)
-            }.controlSize(.small)
+            }.controlSize(.small).disabled(store.planBusy)
         }
     }
 
     /// Full labels when there is room, icons (with tooltips) when the Muse column makes the card narrow.
     func commentButtons(_ trimmed: String, hasIdeas: Bool, icons: Bool) -> some View {
         HStack(spacing: 8) {
-            Button { rethink(trimmed) } label: { lbl("Rethink with this", "arrow.triangle.2.circlepath", icons) }
-                .disabled(trimmed.isEmpty || set?.busy == true).help("Claude makes four new ideas that follow your comment (Return)")
+            Button { store.planMore(ref, steer: trimmed); comment = "" } label: { lbl(trimmed.isEmpty ? "Other options" : "Other options like this", "arrow.triangle.2.circlepath", icons) }
+                .help("Four fresh options for the same question, following your comment if you wrote one")
+            Button { store.planDecide(ref) } label: { lbl("You decide", "dice", icons) }.disabled(!hasIdeas)
+                .help("Claude picks what serves the book best and explains why")
             Button { store.siriPitch(ref, comment: trimmed) } label: { lbl("Ask Siri", "apple.logo", icons) }
-                .disabled(!hasIdeas || set?.siriBusy == true).help(AppleAI.unavailableReason ?? "Siri reacts to the ideas and your comment, on this Mac")
+                .disabled(!hasIdeas || cardSet?.siriBusy == true).help(AppleAI.unavailableReason ?? "Siri reacts to the options and your comment, on this Mac")
             Button { store.museAbout(ref, trimmed); comment = "" } label: { lbl("Discuss in Muse", "bubble.left.and.bubble.right", icons) }
                 .disabled(trimmed.isEmpty || store.museBusy).help("Talk it through in the Muse chat")
             Spacer(minLength: 8)
-            Button { choose(trimmed, own: true) } label: { Label("Use my words", systemImage: "checkmark") }
-                .disabled(trimmed.isEmpty).help("Save your comment as the answer; Lorewright checks it for anything far off the usual way")
+            Button { send(picked: Array(selected), comment: trimmed) } label: { Label(selected.isEmpty ? "Use my words" : "Send", systemImage: "arrow.up.circle.fill") }
+                .buttonStyle(.borderedProminent).disabled(trimmed.isEmpty && selected.isEmpty)
+                .help("Answer with the cards you tapped and/or your comment (Return). Your own words are checked for anything far off the usual way.")
         }.fixedSize(horizontal: !icons, vertical: false)
     }
 
@@ -298,39 +310,40 @@ struct QuestionCard: View {
         if icons { Image(systemName: i) } else { Label(t, systemImage: i) }
     }
 
-    func footer(idx: Int, count: Int, answered: Bool) -> some View {
+    func footer(idx: Int, answered: Bool) -> some View {
         HStack {
             Button { store.guideMove(step, from: ref.key, by: -1) } label: { Label("Back", systemImage: "chevron.left") }.disabled(idx == 0)
                 .keyboardShortcut("[", modifiers: .command)
             Spacer()
-            Button(answered ? "Next" : "Skip for now") { store.guideMove(step, from: ref.key, by: 1) }
-                .keyboardShortcut("]", modifiers: .command)
-            if answered {
-                Button { store.guideNext(step, from: ref.key) } label: { Label("Next open question", systemImage: "chevron.right") }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+            Group {
+                Button { store.planFill(step) } label: { Label("Fill the rest for me", systemImage: "wand.and.stars") }
+                    .disabled(store.planBusy).help("Claude drafts every open field of this \(step.noun ?? "page") from what you decided; guesses are flagged")
             }
+            Button(answered ? "Next field" : "Skip for now") { store.guideMove(step, from: ref.key, by: 1) }
+                .keyboardShortcut("]", modifiers: .command)
         }
     }
 
-    func choose(_ text: String, own: Bool = false) {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+    func send(picked: [Int], comment c: String) {
+        let t = c.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !picked.isEmpty || !t.isEmpty, !store.planBusy else { return }
         store.guideKey[step.id] = ref.key   // pin, so answering never makes the guide jump on its own
-        if editing, store.value(ref) != editStart { store.conventionCheck(ref) }
-        store.setValue(ref, t)
-        comment = ""; editing = false
-        // Your own words get checked for anything far off the usual way; Claude's ideas are already grounded in the research.
-        if own {
-            store.conventionCheck(ref)
-            if let n = store.answerNotes[ref], n.offline { return }   // instant finding: stay so you see it
-        }
-        store.guideNext(step, from: ref.key)
+        if editing, store.value(ref) != editStart { store.editedRefs.insert(ref) }
+        editing = false
+        store.planAnswer(ref, picked: picked, comment: t)
+        comment = ""; selected = []
     }
+}
 
-    func rethink(_ steer: String) {
-        guard !steer.isEmpty else { return }
-        store.brainstorm(ref, steer: steer, popover: false)
-        comment = ""
+struct ReactBubble: View {
+    let text: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles").font(.caption).foregroundStyle(.white).frame(width: 22, height: 22).background(Circle().fill(Theme.gradient))
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(10).background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(0.08)))
     }
 }
 
@@ -338,37 +351,35 @@ struct IdeaChoice: View {
     let number: Int
     let item: Suggestion
     let siriPick: Bool
-    let long: Bool
-    let use: () -> Void, add: () -> Void, more: () -> Void
+    let selected: Bool
+    let dimmed: Bool
+    let toggle: () -> Void, use: () -> Void
     @State private var hover = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 Text("\(number)").font(.caption.weight(.bold)).foregroundStyle(.white).frame(width: 20, height: 20).background(Circle().fill(Theme.gradient))
-                Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(item.title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if siriPick { Image(systemName: "apple.logo").font(.caption).foregroundStyle(.blue).help("Siri's pick") }
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? Theme.accent : Color.secondary.opacity(0.5))
             }
-            Text(item.text).font(.callout).fixedSize(horizontal: false, vertical: true)
-            if !item.why.isEmpty { Text(item.why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Text(item.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if item.tells > 0 { Label("\(item.tells) AI-ish phrase\(item.tells == 1 ? "" : "s")", systemImage: "exclamationmark.triangle").font(.caption2).foregroundStyle(Theme.warn) }
             Spacer(minLength: 0)
-            HStack(spacing: 10) {
-                Button("Use this", action: use).buttonStyle(.borderedProminent).controlSize(.small)
-                    .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
-                if long { Button("Add", action: add).buttonStyle(.link).font(.caption).help("Add to your answer and edit") }
-                Button("More like this", action: more).buttonStyle(.link).font(.caption)
-            }
+            Button("Use this", action: use).buttonStyle(.borderedProminent).controlSize(.small)
+                .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
         }
         .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(siriPick ? AnyShapeStyle(LinearGradient(colors: [.blue, .purple, .pink], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.primary.opacity(hover ? 0.22 : 0.08)), lineWidth: siriPick ? 1.6 : 1))
+        .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Theme.accent.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? AnyShapeStyle(Theme.accent) : siriPick ? AnyShapeStyle(LinearGradient(colors: [.blue, .purple, .pink], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.primary.opacity(hover ? 0.22 : 0.08)), lineWidth: selected || siriPick ? 1.6 : 1))
+        .opacity(dimmed ? 0.45 : 1)
         .scaleEffect(hover ? 1.01 : 1).animation(.easeOut(duration: 0.12), value: hover)
         .onHover { hover = $0 }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2, perform: use)
-        .help("Double-click or ⌘\(number) to use")
+        .onTapGesture(perform: toggle)
+        .help("Click to select (select several to combine) · ⌘\(number) uses it right away")
     }
 }
 

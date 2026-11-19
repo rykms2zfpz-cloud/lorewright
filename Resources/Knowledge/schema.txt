@@ -254,5 +254,8 @@ event|Event|l!|What happens.
 who_knows|Who knows|l|Who knows and how fast news travels.
 consequence|Consequence|l!|What it changes for later events.
 @phase Finish
+@step title|Title|textformat|-|0|-|Name the book last, once you know what it is.
+title|Title|s!|The book's title: short, memorable, true to the promise and the tone, not a genre default or an AI-stock word (no "Echoes", "Shadows of", "Whispers").
+series|Series name or tagline|s|Optional: the series name or the one-line tagline for the platform listing.
 @step checks|Final checks|checkmark.seal|-|0|checks|Completeness, cross-references, AI-tell lint and a Claude continuity review.
 @step export|Export|square.and.arrow.up|-|0|export|Story bible (.md and editable), timeline and a compact brief.
