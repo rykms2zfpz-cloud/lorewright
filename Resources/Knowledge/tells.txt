@@ -1,0 +1,50 @@
+# regex<TAB>category<TAB>weight<TAB>advice   (case-insensitive; weight 1-3)
+\b(?:wasn't|was not|isn't|is not|weren't|aren't|didn't|doesn't)\s+(?:just\s+|merely\s+|only\s+)?[^.?!;]{1,60}?[.;,—-]\s*(?:it|he|she|they|this|that)\s+(?:was|were|is|are)\b	Contrast frame	3	State the second half directly.
+\bnot\s+(?:just|only|merely)\b[^.?!]{1,80}\bbut\b	Contrast frame	3	"Not just X but Y": say Y.
+\b(?:less|more)\s+(?:about|of)\b[^.?!]{1,60}\b(?:more|less)\s+(?:about|of)\b	Contrast frame	2	Pick one side.
+\bNo [a-z]+\.\s+No [a-z]+\.\s+(?:Just|Only)\b	Countdown	3	One concrete detail instead.
+\bnot (?:because|from|out of) [^.]{1,50}, but (?:because|from|out of)\b	Contrast frame	2	Say the real reason.
+breath (?:he|she|they|I) (?:hadn't|didn't|had not|did not) (?:know|realize|realise)	Cliché	3	Cut.
+\bshiver(?:s|ed)? (?:ran|went|crawled|raced) (?:down|up|through)	Cliché	3	Name a specific physical sensation.
+\bheart (?:hammered|pounded|raced|thundered|skipped)\b	Cliché	2	Use a behavioural signal.
+\bblood (?:ran|went|turned) (?:cold|to ice)	Cliché	3	Cut.
+\bknuckles (?:whitened|went white|turned white)	Cliché	2	Cut or specify.
+\bsomething (?:shifted|stirred|changed|snapped|clicked)\b	Vague	2	Say what.
+\b(?:tapestry|testament to|symphony of|kaleidoscope|palpable|ethereal|otherworldly|liminal|myriad|beacon of|crucible)\b	AI vocabulary	2	Use a concrete word.
+\b(?:the )?air (?:was|hung|felt) (?:thick|heavy) with\b	Cliché	3	Describe one actual smell or sound.
+\bhung in the air\b	Cliché	2	Cut.
+\bcouldn't help but\b	Filler	2	Just do the thing.
+\b(?:found|find) (?:himself|herself|themselves|myself) (?:\w+ing)\b	Filler	2	Make it a plain verb.
+\b(?:a )?(?:mix|mixture|blend) of [a-z]+ and [a-z]+\b	Emotion label	2	Show one.
+\ba (?:flicker|hint|ghost|trace|glimmer) of\b	Hedge	1	Say it or cut it.
+\b(?:for )?a (?:long |brief |heartbeat|single )?(?:moment|beat|heartbeat)\b	Filler	1	Cut unless timing matters.
+\bin that moment\b	Filler	2	Cut.
+\b(?:orbs|ministrations)\b	Cliché	3	Eyes. Hands.
+\b(?:murmured|whispered|breathed|purred|growled) (?:softly|quietly|gently|lowly)\b	Tag	2	Use "said".
+\b(?:smirked|chuckled|scoffed)\b	Tag	1	Check frequency.
+\b(?:slowly|softly|quietly|gently|carefully|barely|faintly|suddenly)\b	Adverb	1	Check density.
+\bseemed to\b|\bas if\b|\bas though\b	Hedge	1	Check density.
+\b(?:truly|deeply|profoundly|incredibly|utterly|undeniably)\b	Intensifier	1	Cut.
+\b(?:Elara|Kael|Lyra|Thorne|Aria|Seraphina|Elias|Lyria|Eldoria|Aethelgard|Voss|Whisperwind|Eldermoor|Ravenwood)\b	Default name	3	Invent from the culture's phonology.
+\b(?:little did (?:he|she|they) know|ancient evil|weight of destiny|fate of the realm|chosen one)\b	Fantasy cliché	3	Subvert or cut.
+\bpiercing (?:blue|green|emerald|gray|grey|amber)\b|\beyes that (?:held|seemed)\b	Cliché	2	One specific detail.
+\bit was (?:as if|almost as though)\b	Hedge	1	Check density.
+—	Em dash	1	Max one per page.
+\b(?:Moreover|Furthermore|Additionally|Ultimately|Indeed)\b	Transition	2	Cut.
+\bLet(?:'|’)s (?:dive|unpack|explore)\b	Chat voice	3	Cut.
+\bHere(?:'|’)s the thing\b	Chat voice	3	Cut.
+\b(?:delve|delves|delving)\b	AI vocabulary	2	Use "dig" or cut.
+
+\bbarely (?:above )?a whisper\b|\bvoice (?:barely|just) above\b	Cliché	3	Say it plainly or show why she is quiet.
+\bjaw (?:tightened|clenched|set)\b	Cliché	2	Max one per book.
+\bmaybe, just maybe\b|\bfor the first time in a long time\b|\btime seemed to slow\b|\bthe silence stretched\b|\bworld narrowed to\b|\ba dance as old as time\b|\bit was then that\b	Cliché	3	Cut or replace with a concrete beat.
+\bvoice devoid of\b|\ba profound sense of\b|\b(?:felt|feeling) a sense of\b|\blet out a breath\b	Cliché	3	Show the body or the choice.
+\b(?:a )?smile tugg(?:ed|ing) at\b|\beyes (?:glinting|gleaming|twinkling) with\b	Cliché	2	Pick one specific expression.
+\b(?:pivotal|plethora|cacophony|resonate[sd]?|embark(?:ed|ing)?|unwavering|labyrinthine|unsettlingly|visceral|undeniabl[ey]|ozone|shimmer(?:ed|ing|s)?|stammered)\b	AI vocabulary	2	Use a concrete word; shimmered/ozone/ethereal max once per book.
+\b(?:Elena|Clara|Kaelen|Theron|Seraphine|Vance|Nova|Luna|Zephyr|Shadowfell|Whispering Woods)\b	Default name	3	Invent from the culture's phonology.
+\b(?:she|he|they|I) (?:realized|understood|knew) that (?:true|real) [a-z]+\b	Moral summary	3	Delete; let the choice carry it.
+\b(?:trauma|boundaries|validate[sd]?|process(?:ing)? (?:her|his|their) (?:feelings|emotions))\b	Therapist voice	2	Out of place in a pre-modern voice.
+^(?:Taking|Turning|Drawing|Letting|Closing|Opening) (?:a )?[a-z ]{0,20},	Participial opener	2	Max one per page; start in motion.
+\b(?:ancient|foreboding|mysterious) (?:castle|forest|tome|evil|power|magic)\b	Stock adjective	2	Specific noun instead: what is it actually like?
+\bsomehow\b|\balmost as if\b	Hedge	1	Commit or make it the character's doubt.
+\bcould (?:she|he|they) trust (?:him|her|them)\?|\bwhat (?:did|was) (?:it|that|he|she) (?:mean|hiding)\?	Rhetorical Q	2	Turn doubt into action.
