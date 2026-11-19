@@ -71,6 +71,20 @@ enum PlanAI {
 }
 
 extension ProjectStore {
+    /// A new novel first asks what the author has in mind; nothing else is asked before that.
+    var needsSpark: Bool {
+        guard let p = project, p.spark == nil, p.planSession == nil else { return false }
+        return !p.entries.values.contains { $0.contains { e in e.values.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } } }
+    }
+
+    func setSpark(_ idea: String) {
+        project?.spark = idea.trimmingCharacters(in: .whitespacesAndNewlines)
+        project?.planSession = nil; project?.planIntroduced = []; project?.planCard = nil; ideaSets = [:]
+        selectedStep = Schema.steps.first?.id ?? "concept"
+        guideKey = [:]; guideDone = [:]
+        if let step = Schema.step(selectedStep) { ensureEntry(step); if let r = guideRef { planAsk(r) } }
+    }
+
     /// Puts the last question back on screen after reopening, without a call.
     func restorePlanCard() {
         guard let c = project?.planCard, Schema.step(c.ref.step) != nil, entries(c.ref.step).contains(where: { $0.id == c.ref.entry }) else { return }
@@ -158,7 +172,10 @@ extension ProjectStore {
         var m = ""
         if fresh {
             let spark = project?.spark ?? ""
-            m += "[START] A new planning session. The title is chosen last.\(spark.isEmpty ? "" : " The author's spark: \(spark)")\n"
+            m += "[START] A new planning session. The title is chosen last.\n"
+            m += spark.isEmpty
+                ? "The author has no idea yet. Start with the broadest choice (what kind of story it is: its heart, feeling and premise) and make the 4 options four very different directions.\n"
+                : "THE AUTHOR'S IDEA (the starting point; build every question and option on it, keep what they said, fill the gaps around it, never replace it): \(spark)\n"
             let d = digest(cap: 12000)
             m += d.contains("##") ? "The bible so far:\n\(d)\n\n" : "The bible is still empty.\n\n"
         }

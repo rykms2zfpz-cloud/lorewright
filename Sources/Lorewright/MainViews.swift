@@ -5,19 +5,15 @@ import AppKit
 
 struct WelcomeView: View {
     @EnvironmentObject var store: ProjectStore
-    @State private var spark = ""
     @State private var toDelete: URL?
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 Image(systemName: "books.vertical.fill").font(.system(size: 44)).foregroundStyle(Theme.gradient)
                 Text("Lorewright").font(.system(size: 40, weight: .bold, design: .serif))
-                Text("Plan a fantasy web novel until no hole is left. Claude asks one small question at a time and builds the story bible with you. The title comes last, once you know what the book is.")
+                Text("Plan a fantasy web novel until no hole is left. Tell Claude the idea you have in mind, then it asks one small question at a time and builds the story bible with you. The title comes last, once you know what the book is.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("Your spark (optional)").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
-                TextField("A scene, a character, a “what if”… or leave it empty", text: $spark, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(2...5).onSubmit { store.create(spark: spark) }
-                Button { store.create(spark: spark) } label: { Label("Start a new novel", systemImage: "sparkles").frame(maxWidth: .infinity) }
+                Button { store.create() } label: { Label("Start a new novel", systemImage: "sparkles").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                 Spacer()
             }

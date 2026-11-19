@@ -67,7 +67,9 @@ struct GuideView: View {
             if let r = store.recentNoteRef, r.step == step.id, r != store.guideRef, let n = store.answerNotes[r] {
                 NoteBanner(ref: r, note: n, step: step)
             }
-            if store.currentEntry(step) == nil && !step.repeating {
+            if store.needsSpark {
+                SparkCard()
+            } else if store.currentEntry(step) == nil && !step.repeating {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 200).onAppear { store.ensureEntry(step) }
             } else if store.currentEntry(step) == nil {
                 emptyCard
@@ -176,7 +178,7 @@ struct QuestionCard: View {
             // A planning turn is a few seconds; ask at once for empty fields. Answered ones wait for "Refine".
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled, store.ideaSets[ref]?.items.isEmpty ?? true, !(store.ideaSets[ref]?.busy ?? false),
-                  !store.isAnswered(ref), !store.planBusy else { return }
+                  !store.isAnswered(ref), !store.planBusy, !store.needsSpark else { return }
             store.planAsk(ref)
         }
     }
@@ -427,6 +429,35 @@ struct FinishedCard: View {
     var entryTitle: String {
         guard step.repeating, let e = store.currentEntry(step), !e.name.isEmpty else { return step.title }
         return e.name
+    }
+}
+
+/// The very first card of a new novel: what the author already has in mind, so Claude starts from it.
+struct SparkCard: View {
+    @EnvironmentObject var store: ProjectStore
+    @State private var idea = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: "lightbulb.max.fill").foregroundStyle(Theme.gradient)
+                Text("Before we start").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+            }
+            Text("Do you have an idea in mind?").font(.system(size: 26, weight: .bold, design: .serif))
+            Text("Anything counts: a scene, a character, a world, a “what if”, a feeling, a book you wish existed. A few words are enough. Claude builds the first questions from it, so the plan starts with your story instead of a random one.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $idea).font(.system(size: 15)).scrollContentBackground(.hidden).padding(8).frame(minHeight: 120, maxHeight: 260)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12)))
+            HStack {
+                Button { store.setSpark("") } label: { Label("No idea yet, show me directions", systemImage: "safari") }
+                    .help("Claude starts with four very different kinds of story to choose from")
+                Spacer()
+                Button { store.setSpark(idea) } label: { Label("Start with this idea", systemImage: "arrow.right.circle.fill") }
+                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers: .command)
+                    .disabled(idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(24).popupCard()
     }
 }
 
