@@ -5,7 +5,7 @@ import Foundation
 extension ProjectStore {
     func label(_ r: FieldRef) -> String {
         let s = Schema.step(r.step)
-        return "\(s?.title ?? r.step) › \(entries(r.step).first { $0.id == r.entry }?.name ?? "") › \(s?.fields.first { $0.key == r.key }?.label ?? r.key)"
+        return "\(s?.title ?? r.step) › \(entries(r.step).first { $0.id == r.entry }?.name ?? "") › \(r.key == nameKey ? "Name" : s?.fields.first { $0.key == r.key }?.label ?? r.key)"
     }
 
     /// Everything known so far, trimmed. Entry names first so cross-references stay consistent.
@@ -72,59 +72,115 @@ extension ProjectStore {
 
     func claude(_ prompt: String) async throws -> String { try await Claude.run(system: systemPrompt(), prompt: prompt) }
 
+    /// The research this step is built on, for prompts. Names also get the research's naming rules.
+    func researchBlock(_ step: String, key: String? = nil, cap: Int = 4200) -> String {
+        var r = Knowledge.research(for: step, cap: cap)
+        if key == nameKey, !(Knowledge.researchMap[step] ?? []).contains("### 10.8") { r += Knowledge.section("reference.md", prefix: "### 10.8") + "\n" }
+        return r.isEmpty ? "" : "RESEARCH THIS STEP MUST FOLLOW (from the Fantasy Writer's Reference; the finished bible has to pass these checklists):\n\(r)"
+    }
+
     // MARK: Brainstorm popups
 
-    func brainstorm(_ ref: FieldRef, steer: String = "") {
-        guard let step = Schema.step(ref.step), let f = step.fields.first(where: { $0.key == ref.key }) else { return }
-        activeRef = ref; ideasRef = ref; suggestions = []; ideasError = nil; ideasBusy = true
+    /// The field definition for a ref; the entry name is a pseudo-field so the guide can ask for it too.
+    func fieldDef(_ r: FieldRef) -> FieldDef? {
+        guard let step = Schema.step(r.step) else { return nil }
+        if r.key == nameKey {
+            let noun = step.noun ?? "entry"
+            return FieldDef(key: nameKey, label: "Name", hint: "A memorable, non-default name for this \(noun) that fits the world's naming style.", long: false, required: true)
+        }
+        return step.fields.first { $0.key == r.key }
+    }
+
+    func brainstorm(_ ref: FieldRef, steer: String = "", popover: Bool = true) {
+        guard let step = Schema.step(ref.step), let f = fieldDef(ref) else { return }
+        if popover { activeRef = ref }
+        ideasRef = ref
+        ideaSets[ref] = IdeaSet(busy: true, steer: steer)
         let current = value(ref).trimmingCharacters(in: .whitespacesAndNewlines)
         let entryName = entries(ref.step).first { $0.id == ref.entry }?.name ?? ""
+        let others = entries(ref.step).filter { $0.id != ref.entry && !$0.name.isEmpty }.map(\.name)
         let prompt = """
         STEP: \(step.title) — \(step.intro)
-        ENTRY: \(entryName.isEmpty ? "(unnamed)" : entryName)
+        ENTRY: \(entryName.isEmpty ? "(unnamed)" : entryName)\(f.key == nameKey && !others.isEmpty ? "\nOTHER \((step.noun ?? "entry").uppercased())S (don't reuse or echo): " + others.joined(separator: ", ") : "")
         FIELD: \(f.label) — a complete answer: \(f.hint)
         CURRENT TEXT: \(current.isEmpty ? "(empty)" : current)
+        OPEN QUESTION: \(holes[ref] ?? "(none)")
         AUTHOR STEER: \(steer.isEmpty ? "(none)" : steer)
+
+        \(researchBlock(ref.step, key: f.key))
 
         \(digest())
 
         TASK: Offer 4 distinct options for this field. Option 1 is the strongest solid choice; options 2-4 get progressively stranger and more original while staying consistent with the book so far. \
-        Each "text" is ready to paste into the field: concrete and specific, \(f.long ? "2-6 sentences" : "one line"), obeying every rule in your instructions. \
-        If there is current text, improve or extend it instead of ignoring it.
-        Reply ONLY with JSON: {"suggestions":[{"title":"max 6 words","text":"...","why":"max 20 words: what it buys the story"}]}
+        Each "text" is ready to paste into the field: concrete and specific, \(f.long ? "2-6 sentences" : f.key == nameKey ? "just the name" : "one line"), obeying every rule in your instructions. \
+        If there is current text, improve or extend it instead of ignoring it. If the author steered, follow the steer. \
+        Every option must satisfy the research above and fit the rest of the bible, so the finished bible is coherent. "why" names the research point or bible link it serves. \
+        If the CURRENT TEXT or the steer diverges sharply from how this is normally done (per the research or the genre's conventions) or contradicts canon, say so plainly in "note" (max 35 words: what is unusual, what usually happens, when the unusual choice can work); otherwise leave "note" empty.
+        Reply ONLY with JSON: {"note":"","suggestions":[{"title":"max 6 words","text":"...","why":"max 20 words: what it buys the story"}]}
         """
         Task {
             do {
                 let r = try await claude(prompt)
-                let arr = (Claude.json(r)?["suggestions"] as? [[String: Any]]) ?? []
-                guard ideasRef == ref else { return }
-                suggestions = arr.compactMap { d in
+                let j = Claude.json(r)
+                let arr = (j?["suggestions"] as? [[String: Any]]) ?? []
+                if let n = (j?["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty, !current.isEmpty || !steer.isEmpty {
+                    answerNotes[ref] = AnswerNote(level: 1, text: n)
+                }
+                let items: [Suggestion] = arr.compactMap { d in
                     guard let t = d["text"] as? String, !t.isEmpty else { return nil }
                     return Suggestion(title: d["title"] as? String ?? "Idea", text: t, why: d["why"] as? String ?? "", tells: Tells.count(t))
                 }
-                if suggestions.isEmpty { ideasError = "Claude's reply couldn't be read. Try again." }
-            } catch { if ideasRef == ref { ideasError = error.localizedDescription } }
-            if ideasRef == ref { ideasBusy = false }
+                guard ideaSets[ref]?.busy == true else { return }   // superseded by a newer request
+                ideaSets[ref]?.items = items
+                ideaSets[ref]?.error = items.isEmpty ? "Claude's reply couldn't be read. Try again." : nil
+                ideaSets[ref]?.busy = false
+                if !items.isEmpty, UserDefaults.standard.object(forKey: "siriAuto") as? Bool ?? true, AppleAI.unavailableReason == nil { siriPitch(ref) }
+            } catch {
+                ideaSets[ref]?.error = error.localizedDescription
+                ideaSets[ref]?.busy = false
+            }
+        }
+    }
+
+    /// Siri (Apple's on-device model) reads Claude's four ideas, picks one and adds its own twist. Free and local.
+    func siriPitch(_ ref: FieldRef, comment: String = "") {
+        guard let set = ideaSets[ref], !set.items.isEmpty, let f = fieldDef(ref) else { return }
+        if let why = AppleAI.unavailableReason { ideaSets[ref]?.siri = why; ideaSets[ref]?.siriPick = nil; return }
+        ideaSets[ref]?.siriBusy = true
+        let opts = set.items.enumerated().map { "\($0.offset + 1). \($0.element.title): \($0.element.text.prefix(420))" }.joined(separator: "\n")
+        let ctx = """
+        Question: \(label(ref)) — \(f.hint)
+        \(comment.isEmpty ? "" : "The author said: \(comment)\n")Options:
+        \(opts)
+        Book so far: \(digest(cap: 700, fieldCap: 80))
+        """
+        Task {
+            do {
+                let out = try await AppleAI.pitch(ctx)
+                ideaSets[ref]?.siri = out.text
+                ideaSets[ref]?.siriPick = out.pick.flatMap { $0 >= 1 && $0 <= set.items.count ? $0 - 1 : nil }
+            } catch { ideaSets[ref]?.siri = AppleAI.unavailableReason ?? error.localizedDescription }
+            ideaSets[ref]?.siriBusy = false
         }
     }
 
     func appleOpinion(_ s: Suggestion, ref: FieldRef) {
-        guard let i = suggestions.firstIndex(where: { $0.id == s.id }) else { return }
-        suggestions[i].opinion = "Thinking…"
+        guard let i = ideaSets[ref]?.items.firstIndex(where: { $0.id == s.id }) else { return }
+        ideaSets[ref]?.items[i].opinion = "Thinking…"
         let ctx = "Field: \(label(ref))\nIdea: \(s.text)\nBook context:\n\(digest(cap: 1500, fieldCap: 120))"
         Task {
             let out: String
             do { out = try await AppleAI.opinion(ctx) } catch { out = AppleAI.unavailableReason ?? error.localizedDescription }
-            if let j = suggestions.firstIndex(where: { $0.id == s.id }) { suggestions[j].opinion = out }
+            if let j = ideaSets[ref]?.items.firstIndex(where: { $0.id == s.id }) { ideaSets[ref]?.items[j].opinion = out }
         }
     }
 
     func appleOpinionOnField(_ ref: FieldRef) {
         let ctx = "Field: \(label(ref))\nText: \(value(ref))\nBook context:\n\(digest(cap: 1500, fieldCap: 120))"
-        busyLabel = "Asking Apple's on-device model…"
+        busyLabel = "Asking Siri…"
         Task {
             defer { busyLabel = nil }
-            do { say("Apple: " + (try await AppleAI.opinion(ctx))) } catch { say(AppleAI.unavailableReason ?? error.localizedDescription) }
+            do { say("Siri: " + (try await AppleAI.opinion(ctx))) } catch { say(AppleAI.unavailableReason ?? error.localizedDescription) }
         }
     }
 
@@ -142,10 +198,12 @@ extension ProjectStore {
         FIELDS TO WRITE (key: what a complete answer contains):
         \(empty.map { "- \($0.key): \($0.hint)" }.joined(separator: "\n"))
 
+        \(researchBlock(step.id))
+
         \(digest())
 
         TASK: Write every listed field for this entry, consistent with the book so far and with each other. Concrete, specific, \
-        no filler. Long fields get 2-5 sentences; short fields one line. Leave nothing vague: invent the exact number, name or rule.
+        no filler. Long fields get 2-5 sentences; short fields one line. Leave nothing vague: invent the exact number, name or rule. Satisfy the research checklist above.
         Reply ONLY with JSON: {"_name": "...", "fields": {"key": "text"}}
         """
         Task {
@@ -175,10 +233,11 @@ extension ProjectStore {
         Review this part of the story bible for holes.
 
         \(body)
+        \(researchBlock(step.id, cap: 3500))
         \(digest(cap: 9000, fieldCap: 200))
 
-        Find up to 8 real holes: contradictions with the rest of the book, vague or generic answers, missing costs/limits/counters, unanswered "why doesn't X just…" questions, \
-        facts the plot will need that aren't decided, anything a reader could catch as a plot hole. Do not pad. If it is solid, return fewer.
+        Find up to 8 real holes, using the research checklist above as the standard: contradictions with the rest of the book, vague or generic answers, missing costs/limits/counters, unanswered "why doesn't X just…" questions, \
+        facts the plot will need that aren't decided, checklist items the step fails, choices that break sharply with how the genre normally does it without a visible reason, anything a reader could catch as a plot hole. Do not pad. If it is solid, return fewer.
         Reply ONLY with JSON: {"holes":[{"entry":"entry name (or 1 if the step has a single page)","field":"field key","question":"a pointed question the author must answer, max 25 words"}]}
         """
         Task {
@@ -266,19 +325,92 @@ extension ProjectStore {
         museBusy = true
         let step = Schema.step(selectedStep)
         let history = museMessages.suffix(7).dropLast().map { ($0.mine ? "Author: " : "You: ") + $0.text }.joined(separator: "\n")
+        var focus = ""
+        if let r = guideRef, let f = fieldDef(r) {
+            focus = "THE QUESTION ON SCREEN: \(label(r)) — \(f.hint)\nCURRENT ANSWER: \(value(r).isEmpty ? "(empty)" : String(value(r).prefix(600)))\n"
+            if let items = ideaSets[r]?.items, !items.isEmpty {
+                focus += "IDEAS ON SCREEN (the author may refer to them by number):\n" + items.enumerated().map { "\($0.offset + 1). \($0.element.title): \($0.element.text.prefix(400))" }.joined(separator: "\n") + "\n"
+            }
+            if let siri = ideaSets[r]?.siri { focus += "SIRI'S PITCH: \(siri)\n" }
+        }
         let prompt = """
         The author is working on the step "\(step?.title ?? "")". \(step?.intro ?? "")
+        \(focus)
         \(digest(cap: 10000))
         \(history.isEmpty ? "" : "CONVERSATION SO FAR\n\(history)\n")
         AUTHOR: \(text)
 
-        Answer as their brainstorming partner: short and concrete. Offer 2-3 specific options or one sharp question. If an option answers a field, say which field. No preamble.
+        Answer as their brainstorming partner: short and concrete. Offer 2-3 specific options or one sharp question. If they ask you to combine or rework ideas for the question on screen, write the finished answer text so it can be pasted straight in. No preamble.
         """
         Task {
             defer { museBusy = false }
             do { museMessages.append(MuseMessage(mine: false, text: try await claude(prompt).trimmingCharacters(in: .whitespacesAndNewlines))) }
             catch { museMessages.append(MuseMessage(mine: false, text: "⚠︎ " + error.localizedDescription)) }
         }
+    }
+
+    // MARK: Unusual-answer check
+
+    /// Lorewright's own checks first (free, instant); Claude only looks when they pass and the answer is the author's own.
+    func offlineNote(_ ref: FieldRef) -> AnswerNote? {
+        guard let f = fieldDef(ref) else { return nil }
+        let v = value(ref).trimmingCharacters(in: .whitespacesAndNewlines)
+        if v.isEmpty { return nil }
+        if f.key == nameKey || ["name"].contains(f.key) {
+            let low = v.lowercased()
+            if let hit = Knowledge.aiDefaultName(in: v) {
+                return AnswerNote(level: 1, text: "“\(hit)” is one of the names AI fiction overuses most, so readers may take the book for machine-written.", usual: "Build names from the culture's own sound rules.", offline: true)
+            }
+            if v.filter({ $0 == "'" || $0 == "’" }).count >= 2 { return AnswerNote(level: 1, text: "Several apostrophes in one name reads as “apostrophe soup”.", usual: "One apostrophe at most, and only if the language has a reason for it.", offline: true) }
+            let own = ref.key == nameKey && registry().contains { $0.0 == v } ? 1 : 0
+            let same = registry().filter { $0.0.lowercased() == low }
+            if same.count > own, let dup = same.first {
+                return AnswerNote(level: 2, text: "“\(v)” is already the name of a \(dup.1) elsewhere in the bible.", usual: "Every name in the registry is unique.", offline: true)
+            }
+        }
+        if f.long && wordCount(v) < 6 { return AnswerNote(level: 1, text: "Quite thin for this question. A complete answer has: \(f.hint)", offline: true) }
+        if Tells.count(v) >= 3 { return AnswerNote(level: 1, text: "Reads like AI text: " + Tells.summary(v).prefix(3).map { "\($0.0) ×\($0.1)" }.joined(separator: ", ") + ". Try Humanize.", offline: true) }
+        if ref.step == "magic", ref.key == "never", v.components(separatedBy: CharacterSet(charactersIn: ".;\n")).filter({ wordCount($0) >= 2 }).count < 3 {
+            return AnswerNote(level: 1, text: "The research's magic checklist asks for at least three things the system can never do.", offline: true)
+        }
+        return nil
+    }
+
+    /// Flags an answer that is far off the usual way (per the research and genre) or clashes with the bible. Short, lean call.
+    func conventionCheck(_ ref: FieldRef) {
+        guard let f = fieldDef(ref), let step = Schema.step(ref.step) else { return }
+        let v = value(ref).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !v.isEmpty else { return }
+        if let n = offlineNote(ref) { answerNotes[ref] = n; recentNoteRef = ref; return }
+        guard f.key != nameKey, wordCount(v) >= 3 else { return }
+        checkingRefs.insert(ref)
+        let prompt = """
+        The author answered a story-bible question in their own words. Judge it like a candid developmental editor.
+        QUESTION: \(label(ref)) — a complete answer: \(f.hint)
+        ANSWER: \(v)
+
+        \(researchBlock(step.id, key: f.key, cap: 3000))
+        \(digest(cap: 5000, fieldCap: 160))
+
+        Is this answer very unusual compared with how the genre and the research normally handle it, or does it contradict the bible so far? \
+        Unusual is allowed and can be great; only flag it when a typical reader or editor would stumble, and say when it can work. Do not flag taste, style or small gaps. Most answers are fine.
+        Reply ONLY with JSON: {"verdict":"fine|unusual|conflict","note":"max 35 words: what diverges and the risk","usual":"max 20 words: how it is normally done"}
+        """
+        Task {
+            defer { checkingRefs.remove(ref) }
+            guard let r = try? await claude(prompt), let j = Claude.json(r) else { return }
+            guard value(ref).trimmingCharacters(in: .whitespacesAndNewlines) == v else { return }   // edited meanwhile
+            let verdict = (j["verdict"] as? String ?? "fine").lowercased()
+            guard verdict != "fine", let note = j["note"] as? String, !note.isEmpty else { answerNotes[ref] = nil; return }
+            answerNotes[ref] = AnswerNote(level: verdict == "conflict" ? 2 : 1, text: note, usual: j["usual"] as? String ?? "")
+            recentNoteRef = ref
+        }
+    }
+
+    /// The comment box's "Discuss in Muse": opens the chat with the question on screen as context.
+    func museAbout(_ ref: FieldRef, _ text: String) {
+        showMuse = true
+        muse(text)
     }
 
     // MARK: Style lab
@@ -379,11 +511,17 @@ extension ProjectStore {
         let prompt = """
         Audit this story bible as a continuity editor before the author starts writing chapters.
 
+        STANDARDS (from the Fantasy Writer's Reference):
+        \(Knowledge.section("reference.md", prefix: "## 6."))
+        \(Knowledge.section("reference.md", prefix: "### ✅ Magic"))
+        \(Knowledge.section("reference.md", prefix: "### ✅ Political"))
+        \(Knowledge.section("reference.md", prefix: "### ✅ Worldbuilding"))
+
         \(full)
 
         Find up to 25 real problems, most serious first: contradictions between entries, timeline or age arithmetic that fails, travel times that break the plot, power-scale violations (a character doing something their tier or the rules forbid), \
         magic with a missing cost/limit/counter, secrets without fair clues, setups with no payoff, payoffs with no setup, arcs that don't change the protagonist or the rules, characters whose knowledge doesn't match their actions, \
-        factions that would obviously act differently, obvious "why doesn't X just…" gaps, and missing pieces the plot needs. Do not praise. Do not invent problems; fewer is fine.
+        factions that would obviously act differently, obvious "why doesn't X just…" gaps, systems that fail the master test ("Because of [system], [character] cannot simply…"), and missing pieces the plot needs. Do not praise. Do not invent problems; fewer is fine.
         Reply ONLY with JSON: {"issues":[{"level":2,"place":"Step › Entry › Field","problem":"what is wrong, max 40 words","fix":"suggested fix, max 30 words"}]} where level 2 = breaks the story, 1 = weakens it.
         """
         Task {

@@ -50,6 +50,7 @@ struct RootView: View {
 struct SettingsView: View {
     @AppStorage("claudeModel") private var model = "sonnet"
     @AppStorage("claudePath") private var path = ""
+    @AppStorage("siriAuto") private var siriAuto = true
     var body: some View {
         Form {
             Picker("Claude model", selection: $model) {
@@ -57,7 +58,8 @@ struct SettingsView: View {
             }
             TextField("Claude path (optional)", text: $path)
             LabeledContent("Claude") { Text(Claude.find()?.path ?? "Not found. Install the Claude desktop app.").font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-            LabeledContent("Apple on-device model") { Text(AppleAI.unavailableReason ?? "Ready").font(.caption).foregroundStyle(.secondary) }
+            LabeledContent("Siri (Apple on-device model)") { Text(AppleAI.unavailableReason ?? "Ready").font(.caption).foregroundStyle(.secondary) }
+            Toggle("Siri pitches in on every set of ideas", isOn: $siriAuto)
             UpdateSettingsSection()
         }
         .formStyle(.grouped).frame(width: 520).padding()

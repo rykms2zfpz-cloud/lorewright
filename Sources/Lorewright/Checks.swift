@@ -90,6 +90,31 @@ extension ProjectStore {
         // Protagonist vs power ladder
         if (entries("magic").isEmpty) { add(1, "Magic & power systems", "No power system defined. If the book has none, say so in one entry so the absence is a decision.", "magic") }
 
+        // Research checklists (Fantasy Writer's Reference), offline
+        var seen: [String: String] = [:]
+        for (name, kind) in reg {
+            let low = name.lowercased()
+            if let k = seen[low] { add(2, name, "The same name is used for a \(k) and a \(kind). Readers will mix them up.") } else { seen[low] = kind }
+            if let hit = Knowledge.aiDefaultName(in: name) {
+                add(1, name, "“\(hit)” is on the research's list of names AI fiction overuses. Build names from the culture's sound rules instead.")
+            }
+            if name.filter({ $0 == "'" || $0 == "’" }).count >= 2 { add(0, name, "Apostrophe soup: several apostrophes in one name.") }
+        }
+        let initials = Dictionary(grouping: reg.map(\.0).filter { !$0.isEmpty }, by: { $0.prefix(1).lowercased() })
+        if let crowd = initials.max(by: { $0.value.count < $1.value.count }), crowd.value.count >= 5, crowd.value.count * 3 > reg.count {
+            add(0, "Names", "\(crowd.value.count) names start with “\(crowd.key.uppercased())”. Varied initials make characters easier to tell apart.")
+        }
+        for e in entries("magic") {
+            let nv = (e.values["never"] ?? "").components(separatedBy: CharacterSet(charactersIn: ".;\n")).filter { wordCount($0) >= 2 }
+            if !(e.values["never"] ?? "").isEmpty && nv.count < 3 {
+                add(1, "Magic › \(e.name.isEmpty ? "system" : e.name)", "The magic checklist asks for at least three things it can never do (has \(nv.count)).", "magic")
+            }
+        }
+        if !entries("factions").isEmpty && entries("factions").count < 4 {
+            add(0, "Factions & organisations", "The political checklist suggests at least four factions with conflicting wants and distinct leverage (has \(entries("factions").count)).", "factions")
+        }
+        if entries("cultures").count == 1 { add(0, "Cultures & peoples", "Only one culture: watch for a “planet of hats”. Give it internal disagreement.", "cultures") }
+
         // 3. AI-tell lint
         for step in Schema.steps {
             for e in entries(step.id) {

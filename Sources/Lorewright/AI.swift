@@ -101,6 +101,21 @@ enum AppleAI {
         #endif
         throw Claude.Failure(errorDescription: "On-device model unavailable.")
     }
+
+    /// Siri's pitch on Claude's four options: which one it would take, why, and one twist of its own.
+    static func pitch(_ prompt: String) async throws -> (pick: Int?, text: String) {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *) {
+            let s = LanguageModelSession(instructions: "You are Siri, a second brainstorming voice helping a novelist plan a fantasy book alongside another AI. You get a question and four numbered options. Start with exactly 'Pick N:' where N is the option you would choose, then in at most 45 words say why and add one concrete twist or combination none of the options has. Plain sentences, no lists, no praise.")
+            let r = try await s.respond(to: String(prompt.prefix(3200))).content.trimmingCharacters(in: .whitespacesAndNewlines)
+            var pick: Int?
+            if let m = r.range(of: #"(?i)pick\s*#?\s*(\d)"#, options: .regularExpression), let d = r[m].last(where: \.isNumber) { pick = Int(String(d)) }
+            let text = r.replacingOccurrences(of: #"^(?i)pick\s*#?\s*\d\s*[:.\-–—]?\s*"#, with: "", options: .regularExpression)
+            return (pick, text)
+        }
+        #endif
+        throw Claude.Failure(errorDescription: "On-device model unavailable.")
+    }
 }
 
 // MARK: - AI-tell linter (offline, instant)

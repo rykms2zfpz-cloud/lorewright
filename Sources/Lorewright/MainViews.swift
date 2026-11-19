@@ -49,7 +49,7 @@ struct MainView: View {
         } detail: {
             if let step = Schema.step(store.selectedStep) { StepView(step: step).id(step.id) }
         }
-        .inspector(isPresented: $store.showMuse) { MuseView().inspectorColumnWidth(min: 300, ideal: 340, max: 460) }
+        .inspector(isPresented: $store.showMuse) { MuseView().inspectorColumnWidth(min: 260, ideal: 300, max: 440) }
         .navigationTitle(store.project?.title ?? "Lorewright")
         .toolbar {
             ToolbarItem(placement: .navigation) { Button { store.close() } label: { Label("All novels", systemImage: "chevron.backward") } }
@@ -127,6 +127,9 @@ struct StepView: View {
     @State private var showDraft = false
     @State private var confirmDelete = false
 
+    @AppStorage("guided") private var guided = true
+    @State private var showStyleLab = false
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -135,17 +138,28 @@ struct StepView: View {
                 case "checks": ChecksView()
                 case "export": ExportView()
                 default:
-                    if step.special == "style" { StyleLab() }
-                    if step.special == "timeline" { TimelineCard() }
-                    entryBar
-                    if let e = store.currentEntry(step) {
-                        ForEach(step.fields) { f in FieldCard(step: step, entry: e, field: f).id("\(e.id)-\(f.key)") }
-                        nextButton
+                    if guided && !step.fields.isEmpty {
+                        if step.special == "style" {
+                            DisclosureGroup(isExpanded: $showStyleLab) { StyleLab().padding(.top, 8) } label: {
+                                Label("Style Lab: capture a voice from a sample first (optional)", systemImage: "waveform.and.magnifyingglass").font(.callout)
+                            }
+                        }
+                        if step.special == "timeline" { TimelineCard() }
+                        GuideView(step: step)
+                    } else {
+                        if step.special == "style" { StyleLab() }
+                        if step.special == "timeline" { TimelineCard() }
+                        entryBar
+                        if let e = store.currentEntry(step) {
+                            ForEach(step.fields) { f in FieldCard(step: step, entry: e, field: f).id("\(e.id)-\(f.key)") }
+                            nextButton
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 32).padding(.vertical, 26).frame(maxWidth: 900).frame(maxWidth: .infinity)
+            .padding(.horizontal, 32).padding(.vertical, 26).frame(maxWidth: guided ? 860 : 900).frame(maxWidth: .infinity)
         }
+        .background(guided ? AnyShapeStyle(LinearGradient(colors: [Theme.accent.opacity(0.06), Theme.accent2.opacity(0.03), .clear], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear))
         .onAppear { store.ensureEntry(step) }
         .sheet(isPresented: $showDraft) { DraftSeedSheet(step: step) }
     }
@@ -154,15 +168,21 @@ struct StepView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: step.icon).font(.title2).foregroundStyle(Theme.gradient)
-                Text(step.title).font(.system(size: 30, weight: .bold, design: .serif))
+                Text(step.title).font(.system(size: 30, weight: .bold, design: .serif)).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer()
                 if !step.fields.isEmpty {
-                    Button { store.findHoles(step) } label: { Label("Find holes", systemImage: "magnifyingglass") }.disabled(store.holesBusy || store.busyLabel != nil)
-                    Button { showDraft = true } label: { Label("Draft with Claude", systemImage: "sparkles") }.buttonStyle(.borderedProminent).disabled(store.busyLabel != nil || store.currentEntry(step) == nil)
+                    Picker("", selection: $guided) {
+                        Label("Guided", systemImage: "rectangle.stack").tag(true)
+                        Label("All fields", systemImage: "list.bullet.rectangle").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Guided: one question at a time with ideas. All fields: the full story-bible form.")
+                    Menu {
+                        Button { store.findHoles(step) } label: { Label("Find holes", systemImage: "magnifyingglass") }.disabled(store.holesBusy || store.busyLabel != nil)
+                        Button { showDraft = true } label: { Label("Draft every empty field…", systemImage: "sparkles") }.disabled(store.busyLabel != nil || store.currentEntry(step) == nil)
+                    } label: { Image(systemName: "wand.and.stars") }.menuStyle(.borderlessButton).fixedSize().help("Find holes · Draft the whole step")
                 }
             }
             Text(step.intro).foregroundStyle(.secondary)
-            if !step.fields.isEmpty {
+            if !step.fields.isEmpty && !guided {
                 HStack(spacing: 10) {
                     ProgressView(value: store.progress(step)).tint(store.isComplete(step) ? Theme.good : Theme.accent).frame(maxWidth: 260)
                     Text(store.isComplete(step) ? "Complete" : "\(Int(store.progress(step) * 100))% of required fields").font(.caption).foregroundStyle(.secondary)
@@ -236,7 +256,8 @@ struct FieldCard: View {
                     .popover(isPresented: Binding(get: { store.activeRef == ref }, set: { if !$0 { store.activeRef = nil } }), arrowEdge: .trailing) { IdeasPopover(ref: ref, field: field) }
                 Menu {
                     Button("Humanize this text") { store.humanize(ref) }.disabled(wordCount(text) < 4)
-                    Button("Second opinion (Apple on-device)") { store.appleOpinionOnField(ref) }.disabled(wordCount(text) < 4)
+                    Button("Ask Siri (on this Mac)") { store.appleOpinionOnField(ref) }.disabled(wordCount(text) < 4)
+                    Button("Is this unusual?") { store.conventionCheck(ref) }.disabled(wordCount(text) < 1)
                 } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
             }
             Text(field.hint).font(.caption).foregroundStyle(.secondary)
@@ -254,6 +275,8 @@ struct FieldCard: View {
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1)))
             if wordCount(text) > 0 { Text("\(wordCount(text)) words").font(.caption2).foregroundStyle(.tertiary) }
+            if store.checkingRefs.contains(ref) { HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Checking…").font(.caption).foregroundStyle(.secondary) } }
+            if let n = store.answerNotes[ref] { NoteView(ref: ref, note: n) }
         }
         .card()
     }
@@ -296,7 +319,7 @@ struct IdeasPopover: View {
                             HStack {
                                 Button("Use") { store.setValue(ref, s.text); store.activeRef = nil }.buttonStyle(.borderedProminent).controlSize(.small)
                                 Button("Add") { let c = store.value(ref); store.setValue(ref, c.isEmpty ? s.text : c + "\n\n" + s.text); store.activeRef = nil }.controlSize(.small)
-                                Button { store.appleOpinion(s, ref: ref) } label: { Label("Second opinion", systemImage: "apple.logo") }.controlSize(.small).disabled(s.opinion != nil)
+                                Button { store.appleOpinion(s, ref: ref) } label: { Label("Ask Siri", systemImage: "apple.logo") }.controlSize(.small).disabled(s.opinion != nil)
                                 Spacer()
                                 Button { store.brainstorm(ref, steer: "More like this one, with variations: \(s.text)") } label: { Text("More like this") }.controlSize(.small).buttonStyle(.link)
                             }
@@ -362,14 +385,20 @@ struct MuseView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if store.museMessages.isEmpty { Text("Think out loud. Muse knows your bible so far and the step you're on.").foregroundStyle(.secondary).font(.callout) }
+                    if store.museMessages.isEmpty { Text("Think out loud. Muse knows your bible, the question on screen and the four ideas, so you can say “combine 1 and 3” or “why not a curse instead?”.").foregroundStyle(.secondary).font(.callout) }
                     ForEach(store.museMessages) { m in
-                        Text(m.text).textSelection(.enabled).padding(10).frame(maxWidth: .infinity, alignment: m.mine ? .trailing : .leading)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(m.mine ? Theme.accent.opacity(0.18) : Color.primary.opacity(0.06)))
+                        VStack(alignment: m.mine ? .trailing : .leading, spacing: 4) {
+                            Text(m.text).textSelection(.enabled).font(.callout).padding(10).frame(maxWidth: .infinity, alignment: m.mine ? .trailing : .leading)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(m.mine ? Theme.accent.opacity(0.18) : Color.primary.opacity(0.06)))
+                            if !m.mine, !m.text.hasPrefix("⚠︎"), let r = store.guideRef, let f = store.fieldDef(r) {
+                                Button { store.setValue(r, m.text) } label: { Label("Use as \(f.label)", systemImage: "arrow.down.doc") }.buttonStyle(.link).font(.caption)
+                            }
+                        }.id(m.id)
                     }
-                    if store.museBusy { ProgressView().controlSize(.small) }
+                    if store.museBusy { ProgressView().controlSize(.small).id("busy") }
                 }.padding(12)
             }
+            .defaultScrollAnchor(.bottom)
             Divider()
             HStack {
                 TextField("Ask, pitch, or push back…", text: $text, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...4).onSubmit(send)

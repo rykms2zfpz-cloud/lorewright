@@ -38,6 +38,19 @@ struct Project: Codable {
     var samples: [SampleInfo] = []
     var claudeReview: [Issue] = []
     var sealed = false
+
+    init(title: String) { self.title = title }
+
+    /// Missing keys fall back to defaults, so projects saved by older or newer versions always open.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Untitled Novel"
+        created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
+        entries = try c.decodeIfPresent([String: [Entry]].self, forKey: .entries) ?? [:]
+        samples = try c.decodeIfPresent([SampleInfo].self, forKey: .samples) ?? []
+        claudeReview = try c.decodeIfPresent([Issue].self, forKey: .claudeReview) ?? []
+        sealed = try c.decodeIfPresent(Bool.self, forKey: .sealed) ?? false
+    }
 }
 
 struct FieldRef: Hashable {
@@ -66,10 +79,35 @@ struct ProposalItem: Identifiable {
 
 struct MuseMessage: Identifiable { let id = UUID(); var mine: Bool; var text: String }
 
+/// Claude's four ideas for one field plus Siri's pitch. Cached per field so going back costs nothing.
+struct IdeaSet {
+    var items: [Suggestion] = []
+    var busy = false
+    var error: String?
+    var steer = ""
+    var siri: String?
+    var siriPick: Int?
+    var siriBusy = false
+}
+
+/// A heads-up on an answer that strays from how the genre and the research usually do it, or clashes with canon.
+struct AnswerNote: Equatable {
+    var level: Int          // 1 unusual (fine if intended), 2 clashes with canon or breaks a craft rule
+    var text: String
+    var usual = ""          // how it's normally done
+    var offline = false     // found by Lorewright's own checks, not Claude
+}
+
+/// The entry's name is asked like any other field in the guided flow.
+let nameKey = "_name"
+
 @MainActor
 final class ProjectStore: ObservableObject {
     // Persistence
-    static let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Lorewright")
+    static let home: URL = {
+        if let h = ProcessInfo.processInfo.environment["LOREWRIGHT_HOME"], !h.isEmpty { return URL(fileURLWithPath: h) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Lorewright")
+    }()
     @Published var project: Project? { didSet { scheduleSave() } }
     @Published var projectDir: URL?
     @Published var projectList: [URL] = []
@@ -78,15 +116,18 @@ final class ProjectStore: ObservableObject {
     @Published var selectedStep = "concept"
     @Published var selectedEntry: [String: UUID] = [:]
     @Published var toast: String?
-    @Published var showMuse = false
+    @Published var showMuse = UserDefaults.standard.object(forKey: "showMuse") as? Bool ?? true { didSet { UserDefaults.standard.set(showMuse, forKey: "showMuse") } }
     @Published var showSettings = false
 
     // Brainstorm popups
     @Published var activeRef: FieldRef?     // which popover is open
-    @Published var ideasRef: FieldRef?      // which field the suggestions belong to
-    @Published var suggestions: [Suggestion] = []
-    @Published var ideasBusy = false
-    @Published var ideasError: String?
+    @Published var ideasRef: FieldRef?      // which field the popover suggestions belong to
+    @Published var ideaSets: [FieldRef: IdeaSet] = [:]
+    @Published var answerNotes: [FieldRef: AnswerNote] = [:]
+    @Published var checkingRefs: Set<FieldRef> = []
+    @Published var recentNoteRef: FieldRef?
+    @Published var guideKey: [String: String] = [:]   // step id -> field key the guide is on
+    @Published var guideDone: [String: Bool] = [:]    // step id -> guide shows the "step finished" card
     @Published var holes: [FieldRef: String] = [:]
     @Published var holesBusy = false
     @Published var proposals: [ProposalItem] = []
@@ -133,7 +174,7 @@ final class ProjectStore: ObservableObject {
         projectDir = dir
         project = p
         selectedStep = Schema.steps.first?.id ?? "concept"
-        holes = [:]; suggestions = []; offlineIssues = []; museMessages = []
+        holes = [:]; ideaSets = [:]; answerNotes = [:]; guideKey = [:]; guideDone = [:]; offlineIssues = []; museMessages = []
     }
 
     func close() { flushSave(); project = nil; projectDir = nil; refreshList() }
@@ -184,14 +225,21 @@ final class ProjectStore: ObservableObject {
         selectedEntry[step.id] = entries(step.id).first?.id
     }
 
+    var suggestions: [Suggestion] { ideasRef.flatMap { ideaSets[$0]?.items } ?? [] }
+    var ideasBusy: Bool { ideasRef.flatMap { ideaSets[$0]?.busy } ?? false }
+    var ideasError: String? { ideasRef.flatMap { ideaSets[$0]?.error } }
+
     func value(_ r: FieldRef) -> String {
-        project?.entries[r.step]?.first { $0.id == r.entry }?.values[r.key] ?? ""
+        guard let e = project?.entries[r.step]?.first(where: { $0.id == r.entry }) else { return "" }
+        return r.key == nameKey ? e.name : e.values[r.key] ?? ""
     }
 
     func setValue(_ r: FieldRef, _ v: String) {
         guard let i = project?.entries[r.step]?.firstIndex(where: { $0.id == r.entry }) else { return }
+        if r.key == nameKey { project?.entries[r.step]?[i].name = v.trimmingCharacters(in: .whitespacesAndNewlines); return }
         project?.entries[r.step]?[i].values[r.key] = v
         if holes[r] != nil, wordCount(v) > 6 { holes[r] = nil }
+        if answerNotes[r] != nil { answerNotes[r] = nil }
     }
 
     func binding(_ r: FieldRef) -> Binding<String> {
