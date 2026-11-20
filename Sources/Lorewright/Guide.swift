@@ -137,7 +137,9 @@ struct QuestionCard: View {
     @State private var editStart = ""
     @State private var selected: Set<Int> = []
     @FocusState private var commentFocused: Bool
-    @AppStorage("textScale") private var scale = 1.0
+    @AppStorage("textScale") private var baseScale = 1.0
+    /// Without the Muse column the card has the whole window, so the text grows too.
+    private var scale: Double { baseScale * (store.showMuse ? 1 : 1.25) }
 
     var field: FieldDef? { store.fieldDef(ref) }
     var cardSet: IdeaSet? { store.ideaSets[ref] }
@@ -410,7 +412,9 @@ struct QuestionDots: View {
 
 struct FinishedCard: View {
     @EnvironmentObject var store: ProjectStore
-    @AppStorage("textScale") private var scale = 1.0
+    @AppStorage("textScale") private var baseScale = 1.0
+    /// Without the Muse column the card has the whole window, so the text grows too.
+    private var scale: Double { baseScale * (store.showMuse ? 1 : 1.25) }
     let step: StepDef
     var body: some View {
         let open = store.currentEntry(step).map { e in store.guideKeys(step).filter { !store.isAnswered(FieldRef(step: step.id, entry: e.id, key: $0)) } } ?? []
@@ -488,7 +492,9 @@ struct NoteView: View {
     @EnvironmentObject var store: ProjectStore
     let ref: FieldRef
     let note: AnswerNote
-    @AppStorage("textScale") private var scale = 1.0
+    @AppStorage("textScale") private var baseScale = 1.0
+    /// Without the Muse column the card has the whole window, so the text grows too.
+    private var scale: Double { baseScale * (store.showMuse ? 1 : 1.25) }
     var body: some View {
         let col = note.level >= 2 ? Theme.bad : Theme.warn
         VStack(alignment: .leading, spacing: 6) {

@@ -170,7 +170,7 @@ struct StepView: View {
                     }
                 }
             }
-            .padding(.horizontal, 32).padding(.vertical, 26).frame(maxWidth: guided ? 860 : 900).frame(maxWidth: .infinity)
+            .padding(.horizontal, 32).padding(.vertical, 26).frame(maxWidth: guided ? (store.showMuse ? 860 : 1600) : 900).frame(maxWidth: .infinity)
         }
         .background(guided ? AnyShapeStyle(LinearGradient(colors: [Theme.accent.opacity(0.06), Theme.accent2.opacity(0.03), .clear], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(Color.clear))
         .onChange(of: store.guideRef) { withAnimation { proxy.scrollTo("top", anchor: .top) } }
