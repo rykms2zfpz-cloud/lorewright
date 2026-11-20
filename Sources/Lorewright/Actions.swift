@@ -148,11 +148,12 @@ extension ProjectStore {
         if let why = AppleAI.unavailableReason { ideaSets[ref]?.siri = why; ideaSets[ref]?.siriPick = nil; return }
         ideaSets[ref]?.siriBusy = true
         let opts = set.items.enumerated().map { "\($0.offset + 1). \($0.element.title): \($0.element.text.prefix(420))" }.joined(separator: "\n")
+        let spark = project?.spark ?? ""
         let ctx = """
-        Question: \(label(ref)) — \(f.hint)
+        \(spark.isEmpty ? "" : "The author's idea: \(spark.prefix(600))\n")Question: \(set.question.isEmpty ? label(ref) : set.question) (\(f.label): \(f.hint))
         \(comment.isEmpty ? "" : "The author said: \(comment)\n")Options:
         \(opts)
-        Book so far: \(digest(cap: 700, fieldCap: 80))
+        Book so far: \(digest(cap: 1400, fieldCap: 110))
         """
         Task {
             do {

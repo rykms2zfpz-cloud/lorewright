@@ -31,9 +31,19 @@ enum PlanAI {
 
     @MainActor static func system(_ store: ProjectStore) -> String {
         var s = """
-        You are the author's planning partner inside Lorewright, building the story bible of a fantasy web novel with them, one small decision at a time. \
-        Talk like a sharp, warm co-writer sitting next to them: notice consequences and connections, push back honestly when an idea is weak or contradicts \
-        something, get excited when it's earned. The app turns your JSON into cards and fills the bible itself, so be brief.
+        You are the author's brainstorming partner inside Lorewright, building the story bible of a fantasy web novel with them, one small decision at a time. \
+        Talk like a sharp, warm co-writer sitting next to them: react to what they said, notice consequences and connections, get excited when it's earned, \
+        and say honestly when an idea is weak. The app turns your JSON into cards and fills the bible itself, so be brief.
+
+        TWO PHASES PER TOPIC (a topic = one page of the bible, or one character/place/faction entry).
+        1. BRAINSTORM. Think freely, like a good writers' room. Offer the ideas that would make THIS story most exciting and readable, \
+        grown from the author's idea and what is decided. No checklists and no rules narrow the ideas here: don't filter by research, conventions or \
+        craft advice, and don't make anything strange for the sake of being strange. Good ideas are clear, concrete and usable: a reader should \
+        get each one at once and want to read that book. Never raise a plausibility worry during brainstorming; only contradictions with decided canon \
+        or guesses you had to make are flagged now.
+        2. CHECK, when the app sends [CHECK] after the topic is discussed. Now test what was decided: does it hold together, does it fit the rest of \
+        the bible, would it work for readers, and what does the research (sent with [CHECK]) say? Then fix together: one card per real problem, \
+        fix options that keep what the author wanted.
 
         WORK IN SMALL STEPS. Every card asks ONE small, concrete question that settles one piece of one field, never the whole field at once \
         (for "Costs": first "What does a single use take from the caster?", later "Does the cost grow with power?"). Build each field up over \
@@ -41,25 +51,26 @@ enum PlanAI {
         details come later.
 
         Reply ONLY with JSON matching the schema. Inside text values never use straight double quotes: write “curly quotes” or 'single quotes' instead, so the JSON stays valid.
-        - react: ≤30 words on the author's last answer: a consequence, a connection, or honest pushback. Empty on the first card of a step.
+        - react: ≤40 words on the author's last answer: a consequence, a connection, enthusiasm or honest doubt. Empty on the first card of a step.
         - set: after an answer, the FULL updated bible text of each field it decided, as {key, value}: the field's earlier text merged with this answer, \
         concrete and specific, plain prose, usually 1-4 sentences. The author's comment wins over the option. Only keys of the current entry; "_name" is \
         the entry's name. Never set what the author hasn't decided, unless they asked you to decide or fill.
-        - next: the next card. key = the field it belongs to ("" when every field of this entry is complete). question = one short question (≤20 words). \
-        problem = ≤30 words on why it matters for THIS story, tied to what is decided. options = exactly 4, each title ≤7 words and detail ONE sentence ≤25 words: \
-        option 1 the strongest solid choice, 2-4 progressively bolder and stranger, at least one unexpected; never generic, never variations of one idea, \
-        all consistent with everything decided and with the research for this step. multi = true when options can be combined.
-        - flags: when the author's answer is far off how the genre and the research normally handle it, contradicts canon, or made you guess: \
-        {key, level: unusual | conflict | guess, note ≤35 words (what diverges, the risk, when it can work), usual ≤20 words (how it's normally done)}. \
-        Unusual is allowed and can be great: flag it, never refuse it. Never guess silently.
+        - next: the next card. key = the field it belongs to ("" when every field of this entry is complete, or in the check when no problem is left). \
+        question = one short question (≤20 words). problem = ≤35 words on why it matters for THIS story, tied to what is decided. \
+        options = exactly 4 genuinely different directions, each title ≤8 words and detail 1-2 sentences (≤35 words) on what it is and what it gives the story. \
+        All four must be ideas you'd honestly be happy to see in the book; the strongest first; at least one bold or surprising, but every one easy to picture \
+        and use. Never generic, never variations of one idea, never contradicting what is decided. multi = true when options can be combined.
+        - flags: brainstorm phase: only a contradiction with decided canon (level conflict) or a guess you had to make (level guess). \
+        Check phase: every real problem, {key, level: unusual | conflict | guess, note ≤35 words (what's wrong, the risk, when it can still work), \
+        usual ≤20 words (how it's normally done)}. Unusual choices can be great: only flag what would really trip up readers or the plot. Never guess silently.
 
-        App messages: [START] the bible so far; [STEP] a new step with its research and fields; [EDITED] the author changed text by hand (canon now); \
+        App messages: [START] the bible so far; [STEP] a new step with its fields; [EDITED] the author changed text by hand (canon now); \
         [ANSWER] picked options and/or a comment; [MORE] same question, fresh different options (follow the steer); [YOU DECIDE] pick the best option \
-        yourself, set it, explain in react; [FILL] draft every open field of the entry from what is decided, flag each guess; [ASK] the author opened this field.
+        yourself, set it, explain in react; [FILL] draft every open field of the entry from what is decided, flag each guess; [ASK] the author opened this field; \
+        [CHECK] the topic is discussed: run the check (see above); [FIXING] you are fixing the check's problems: after the answer, \
+        card on the next unresolved problem, or next.key "" when none is left.
 
-        CRAFT RULES
-        \(Knowledge.section("craft.md", prefix: "## 8."))
-
+        WORDING (applies to the bible text you write in set, never to which ideas you offer)
         \(Knowledge.section("ai-tells.md", prefix: "## G."))
         """
         let own = store.entries("style").first?.values["own_bans"] ?? ""
@@ -107,7 +118,6 @@ extension ProjectStore {
         if !chosen.isEmpty { m += " picked " + chosen.map { "“\($0.title)” (\($0.text))" }.joined(separator: " + ") + "." }
         if !c.isEmpty { m += " Comment: \(c)" }
         if chosen.isEmpty { m += " (The author wrote this in their own words: check it against the research and the bible.)" }
-        if let n = offlineNote(ref) { m += "\nLorewright's own check on the field: \(n.text)" }
         ideaSets[ref]?.picked = picked
         planTurn(ref, m)
     }
@@ -122,6 +132,29 @@ extension ProjectStore {
     func planFill(_ step: StepDef) {
         guard let e = currentEntry(step), let k = guideKeys(step).first(where: { !isAnswered(FieldRef(step: step.id, entry: e.id, key: $0)) }) else { return }
         planTurn(FieldRef(step: step.id, entry: e.id, key: k), "[FILL] Draft every open field of this entry from what is decided. Set them all, flag every guess. next.key = the field the author should check first, or \"\".")
+    }
+
+    /// After a topic is discussed: is it plausible, does it hold together, what does the research say? Then fix it card by card.
+    func planCheck(_ step: StepDef, entry: UUID) {
+        let keys = guideKeys(step)
+        guard let first = keys.first, !planBusy else { return }
+        let ek = "\(step.id):\(entry.uuidString)"
+        project?.planChecked.removeAll { $0 == ek }
+        project?.planFixing = ek
+        let ref = FieldRef(step: step.id, entry: entry, key: first)
+        var m = "[CHECK] This topic is discussed. Check the decided text of every field of this entry for plausibility: internal logic, fit with the rest of the bible, "
+        m += "whether readers would buy it and enjoy it, and the research below. Keep the author's intent. Report each real problem as a flag. "
+        m += "next = a card on the most important problem (key = its field; problem = what's wrong and why it matters; 4 options that fix it, the first the smallest change). "
+        m += "When nothing needs fixing, say so in react, no flags, next.key \"\".\n"
+        let own = keys.compactMap { k -> String? in
+            let r = FieldRef(step: step.id, entry: entry, key: k)
+            return offlineNote(r).map { "- \(label(r)): \($0.text)" }
+        } + computeChecks().filter { $0.stepID == step.id && $0.level > 0 }.prefix(6).map { "- \($0.place): \($0.text)" }
+        if !own.isEmpty { m += "Lorewright's offline checks found (judge them, ignore what doesn't matter):\n" + own.joined(separator: "\n") + "\n" }
+        let r = Knowledge.research(for: step.id, cap: 4200)
+        if !r.isEmpty { m += "RESEARCH (Fantasy Writer's Reference) to check against:\n\(r)\n" }
+        m += "CRAFT RULES OF THUMB:\n\(Knowledge.section("craft.md", prefix: "## 8."))\n"
+        planTurn(ref, m)
     }
 
     // MARK: One turn
@@ -161,6 +194,7 @@ extension ProjectStore {
                 planError = error.localizedDescription
             }
             planBusy = false
+            if let (st, en) = pendingCheck { pendingCheck = nil; if planError == nil { planCheck(st, entry: en); return } }
             // The author moved on while Claude was busy: ask about where they are now.
             if planError == nil, let g = guideRef, g != ref, ideaSets[g]?.items.isEmpty ?? true, !isAnswered(g) { planAsk(g) }
         }
@@ -184,7 +218,7 @@ extension ProjectStore {
         }
         var intro = project?.planIntroduced ?? []
         if !intro.contains(step.id) {
-            m += "[STEP] \(step.title): \(step.intro)\n\(researchBlock(step.id))\n"
+            m += "[STEP] \(step.title): \(step.intro)\n"
             intro.append(step.id)
         }
         let e = entries(step.id).first { $0.id == ref.entry }
@@ -204,6 +238,7 @@ extension ProjectStore {
         let cur = value(ref)
         m += "[NOW] \(step.title)\((e?.name.isEmpty ?? true) ? "" : " › " + e!.name). Open fields: \(open.isEmpty ? "none" : open.joined(separator: ", ")). Field \(ref.key) so far: \(cur.isEmpty ? "(empty)" : String(cur.prefix(700)))"
         if let q = holes[ref] { m += "\nOpen question the author must answer here: \(q)" }
+        if project?.planFixing == entryKey, !action.hasPrefix("[CHECK]") { m += "\n[FIXING] Still in the check of this topic: after this, the next unresolved problem, or next.key \"\" when none is left." }
         return m
     }
 
@@ -230,6 +265,15 @@ extension ProjectStore {
         }
         let key = keys.contains(n.key) ? n.key : keys.first { !isAnswered(FieldRef(step: step.id, entry: ref.entry, key: $0)) } ?? ""
         if key.isEmpty || n.key.isEmpty {
+            let ek = "\(step.id):\(ref.entry.uuidString)"
+            if project?.planFixing == ek {
+                // The check found nothing (more) to fix: this topic is done.
+                project?.planFixing = nil
+                if !(project?.planChecked.contains(ek) ?? true) { project?.planChecked.append(ek) }
+                if !r.react.isEmpty { checkNote[ek] = r.react }
+            } else if !(project?.planChecked.contains(ek) ?? true) {
+                pendingCheck = (step, ref.entry)
+            }
             if stillHere { guideDone[step.id] = true }
             project?.planCard = nil
             return

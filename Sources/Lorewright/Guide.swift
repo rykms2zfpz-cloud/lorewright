@@ -137,6 +137,7 @@ struct QuestionCard: View {
     @State private var editStart = ""
     @State private var selected: Set<Int> = []
     @FocusState private var commentFocused: Bool
+    @AppStorage("textScale") private var scale = 1.0
 
     var field: FieldDef? { store.fieldDef(ref) }
     var cardSet: IdeaSet? { store.ideaSets[ref] }
@@ -154,12 +155,12 @@ struct QuestionCard: View {
                 Spacer()
                 Text("\(idx + 1)/\(keys.count)").font(.caption2).foregroundStyle(.tertiary)
             }
-            if let r = cardSet?.react, !r.isEmpty, !busy { ReactBubble(text: r) }
+            if let r = cardSet?.react, !r.isEmpty, !busy { ReactBubble(text: r, scale: scale) }
             // The question: Claude's small question, or the field itself while it is coming
             VStack(alignment: .leading, spacing: 6) {
                 Text(cardSet?.question.isEmpty == false ? cardSet!.question : field?.label ?? "")
-                    .font(.system(size: cardSet?.question.isEmpty == false ? 23 : 26, weight: .bold, design: .serif)).fixedSize(horizontal: false, vertical: true)
-                Text(cardSet?.problem.isEmpty == false ? cardSet!.problem : field?.hint ?? "").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: (cardSet?.question.isEmpty == false ? 26 : 28) * scale, weight: .bold, design: .serif)).fixedSize(horizontal: false, vertical: true)
+                Text(cardSet?.problem.isEmpty == false ? cardSet!.problem : field?.hint ?? "").font(.system(size: 16 * scale)).foregroundStyle(.primary.opacity(0.72)).fixedSize(horizontal: false, vertical: true)
             }
             if let q = store.holes[ref] {
                 Label(q, systemImage: "questionmark.circle.fill").font(.callout).padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -193,7 +194,7 @@ struct QuestionCard: View {
                     if tells >= 2 { Label("AI-like ×\(tells)", systemImage: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(Theme.warn) }
                     Spacer()
                     Button(editing ? "Done" : "Edit") {
-                        if editing, store.value(ref) != editStart { store.conventionCheck(ref) }
+                        if editing, store.value(ref) != editStart { store.editedRefs.insert(ref) }
                         editStart = store.value(ref); store.guideKey[step.id] = ref.key; editing.toggle()
                     }.buttonStyle(.link).font(.caption)
                 }
@@ -206,7 +207,7 @@ struct QuestionCard: View {
                         TextField(field?.label ?? "", text: store.binding(ref)).textFieldStyle(.roundedBorder).font(.system(size: 15))
                     }
                 } else {
-                    Text(answer).font(.callout).textSelection(.enabled).lineLimit(8).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(answer).font(.system(size: 15 * scale)).textSelection(.enabled).lineLimit(8).frame(maxWidth: .infinity, alignment: .leading)
                         .onTapGesture(count: 2) { editStart = answer; editing = true }
                 }
             }
@@ -222,13 +223,13 @@ struct QuestionCard: View {
     @ViewBuilder func options(_ answer: String) -> some View {
         let items = cardSet?.items ?? []
         if busy && items.isEmpty {
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Claude is thinking of a question…").foregroundStyle(.secondary) }
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Claude is thinking of a question…").font(.system(size: 16 * scale)).foregroundStyle(.secondary) }
                 .frame(maxWidth: .infinity, minHeight: 90)
         } else if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10, alignment: .top), GridItem(.flexible(), spacing: 10, alignment: .top)], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                        IdeaChoice(number: i + 1, item: item, siriPick: cardSet?.siriPick == i,
+                        IdeaChoice(number: i + 1, item: item, scale: scale, siriPick: cardSet?.siriPick == i,
                                    selected: selected.contains(i) || (busy && cardSet?.picked.contains(i) == true), dimmed: busy && !(cardSet?.picked.contains(i) ?? false),
                                    toggle: { if selected.contains(i) { selected.remove(i) } else { selected.insert(i) } },
                                    use: { send(picked: [i], comment: comment) })
@@ -260,8 +261,8 @@ struct QuestionCard: View {
                         Text("Siri").font(.caption.weight(.bold))
                         if let p = s.siriPick { Text("picks #\(p + 1)").font(.caption).foregroundStyle(.secondary) }
                     }
-                    if s.siriBusy { Text("Thinking it over…").font(.callout).foregroundStyle(.secondary) }
-                    else if let t = s.siri { Text(t).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    if s.siriBusy { Text("Thinking it over…").font(.system(size: 15 * scale)).foregroundStyle(.secondary) }
+                    else if let t = s.siri { Text(t).font(.system(size: 15 * scale)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer()
                 if !s.siriBusy, AppleAI.unavailableReason == nil {
@@ -279,7 +280,7 @@ struct QuestionCard: View {
         let hasIdeas = !(cardSet?.items.isEmpty ?? true)
         return VStack(alignment: .leading, spacing: 8) {
             TextField(hasIdeas ? "Your answer or comment: “2 but darker”, “none of these, it's a debt”…" : "Your thoughts or your own answer…", text: $comment, axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(1...5).focused($commentFocused)
+                .textFieldStyle(.plain).font(.system(size: 15 * scale)).lineLimit(1...5).focused($commentFocused)
                 .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(commentFocused ? Theme.accent.opacity(0.6) : Color.primary.opacity(0.1)))
                 .onSubmit { if !trimmed.isEmpty || !selected.isEmpty { send(picked: Array(selected), comment: trimmed) } }
@@ -339,10 +340,11 @@ struct QuestionCard: View {
 
 struct ReactBubble: View {
     let text: String
+    var scale = 1.0
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "sparkles").font(.caption).foregroundStyle(.white).frame(width: 22, height: 22).background(Circle().fill(Theme.gradient))
-            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "sparkles").font(.caption).foregroundStyle(.white).frame(width: 24, height: 24).background(Circle().fill(Theme.gradient))
+            Text(text).font(.system(size: 15.5 * scale)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(10).background(RoundedRectangle(cornerRadius: 12).fill(Theme.accent.opacity(0.08)))
@@ -352,6 +354,7 @@ struct ReactBubble: View {
 struct IdeaChoice: View {
     let number: Int
     let item: Suggestion
+    var scale = 1.0
     let siriPick: Bool
     let selected: Bool
     let dimmed: Bool
@@ -359,21 +362,21 @@ struct IdeaChoice: View {
     @State private var hover = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
-                Text("\(number)").font(.caption.weight(.bold)).foregroundStyle(.white).frame(width: 20, height: 20).background(Circle().fill(Theme.gradient))
-                Text(item.title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(number)").font(.system(size: 13 * scale, weight: .bold)).foregroundStyle(.white).frame(width: 24 * scale, height: 24 * scale).background(Circle().fill(Theme.gradient))
+                Text(item.title).font(.system(size: 18 * scale, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if siriPick { Image(systemName: "apple.logo").font(.caption).foregroundStyle(.blue).help("Siri's pick") }
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? Theme.accent : Color.secondary.opacity(0.5))
             }
-            Text(item.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(item.text).font(.system(size: 16 * scale)).foregroundStyle(.primary.opacity(0.78)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             if item.tells > 0 { Label("\(item.tells) AI-ish phrase\(item.tells == 1 ? "" : "s")", systemImage: "exclamationmark.triangle").font(.caption2).foregroundStyle(Theme.warn) }
             Spacer(minLength: 0)
-            Button("Use this", action: use).buttonStyle(.borderedProminent).controlSize(.small)
+            Button("Use this", action: use).buttonStyle(.borderedProminent).controlSize(.regular)
                 .keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: .command)
         }
-        .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Theme.accent.opacity(0.12) : Color(nsColor: .controlBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? AnyShapeStyle(Theme.accent) : siriPick ? AnyShapeStyle(LinearGradient(colors: [.blue, .purple, .pink], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.primary.opacity(hover ? 0.22 : 0.08)), lineWidth: selected || siriPick ? 1.6 : 1))
         .opacity(dimmed ? 0.45 : 1)
@@ -407,17 +410,36 @@ struct QuestionDots: View {
 
 struct FinishedCard: View {
     @EnvironmentObject var store: ProjectStore
+    @AppStorage("textScale") private var scale = 1.0
     let step: StepDef
     var body: some View {
         let open = store.currentEntry(step).map { e in store.guideKeys(step).filter { !store.isAnswered(FieldRef(step: step.id, entry: e.id, key: $0)) } } ?? []
         let next = Schema.steps.firstIndex(where: { $0.id == step.id }).flatMap { $0 + 1 < Schema.steps.count ? Schema.steps[$0 + 1] : nil }
+        let ek = store.currentEntry(step).map { "\(step.id):\($0.id.uuidString)" } ?? ""
+        let checking = store.planBusy && (store.project?.planFixing == ek || store.pendingCheck != nil)
+        let checked = store.project?.planChecked.contains(ek) ?? false
         VStack(spacing: 14) {
-            Image(systemName: open.isEmpty ? "checkmark.seal.fill" : "flag.checkered").font(.system(size: 36)).foregroundStyle(open.isEmpty ? AnyShapeStyle(Theme.good) : AnyShapeStyle(Theme.gradient))
-            Text(open.isEmpty ? "\(entryTitle) is done" : "End of \(entryTitle)").font(.system(size: 24, weight: .bold, design: .serif))
-            Text(open.isEmpty ? "Every question here has an answer. Let Claude look for holes, add another, or move on." : "\(open.count) question\(open.count == 1 ? " is" : "s are") still open. You can come back any time.")
-                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Image(systemName: open.isEmpty ? "checkmark.seal.fill" : "flag.checkered").font(.system(size: 38)).foregroundStyle(open.isEmpty ? AnyShapeStyle(Theme.good) : AnyShapeStyle(Theme.gradient))
+            Text(open.isEmpty ? "\(entryTitle) is done" : "End of \(entryTitle)").font(.system(size: 26, weight: .bold, design: .serif))
+            Text(open.isEmpty ? "Every question here has an answer." : "\(open.count) question\(open.count == 1 ? " is" : "s are") still open. You can come back any time.")
+                .font(.system(size: 16 * scale)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if checking {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking whether it all holds together…").font(.system(size: 16 * scale)) }
+                    .padding(12).background(RoundedRectangle(cornerRadius: 10).fill(Theme.accent.opacity(0.08)))
+            } else if checked {
+                VStack(spacing: 4) {
+                    Label("Plausibility check passed", systemImage: "checkmark.shield.fill").font(.system(size: 16 * scale, weight: .semibold)).foregroundStyle(Theme.good)
+                    if let n = store.checkNote[ek], !n.isEmpty { Text(n).font(.system(size: 15 * scale)).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
+                }
+            } else if let e = store.planError, store.project?.planFixing == ek {
+                Text(e).font(.callout).foregroundStyle(Theme.bad).lineLimit(3)
+            }
             HStack(spacing: 10) {
                 if let k = open.first { Button { store.guideJump(step, to: k) } label: { Label("Answer the open ones", systemImage: "arrow.uturn.backward") } }
+                if let e = store.currentEntry(step) {
+                    Button { store.planCheck(step, entry: e.id) } label: { Label(checked ? "Check again" : "Check plausibility", systemImage: "checkmark.shield") }
+                        .disabled(store.planBusy).help("Claude tests what you decided against the research and the rest of the bible, then you fix what doesn't hold up")
+                }
                 Button { store.findHoles(step); store.guideKey[step.id] = nil; store.guideDone[step.id] = false } label: { Label("Find holes", systemImage: "magnifyingglass") }
                     .disabled(store.holesBusy || store.busyLabel != nil)
                 if let noun = step.noun { Button { store.guideAddEntry(step) } label: { Label("Add another \(noun)", systemImage: "plus") } }
@@ -466,13 +488,14 @@ struct NoteView: View {
     @EnvironmentObject var store: ProjectStore
     let ref: FieldRef
     let note: AnswerNote
+    @AppStorage("textScale") private var scale = 1.0
     var body: some View {
         let col = note.level >= 2 ? Theme.bad : Theme.warn
         VStack(alignment: .leading, spacing: 6) {
             Label(note.level >= 2 ? "This clashes with the bible or a core rule" : "Unusual choice", systemImage: note.level >= 2 ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
                 .font(.caption.weight(.bold)).foregroundStyle(col)
-            Text(note.text).font(.callout).fixedSize(horizontal: false, vertical: true)
-            if !note.usual.isEmpty { Text("Usually: \(note.usual)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Text(note.text).font(.system(size: 15 * scale)).fixedSize(horizontal: false, vertical: true)
+            if !note.usual.isEmpty { Text("Usually: \(note.usual)").font(.system(size: 13.5 * scale)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Button("Keep it, it's intentional") { store.answerNotes[ref] = nil; if store.recentNoteRef == ref { store.recentNoteRef = nil } }
                 Button("Ideas that fix this") { store.brainstorm(ref, steer: "Keep the author's intent but fix this: \(note.text)", popover: false) }

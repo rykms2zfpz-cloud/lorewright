@@ -124,8 +124,14 @@ enum AppleAI {
     static func pitch(_ prompt: String) async throws -> (pick: Int?, text: String) {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
-            let s = LanguageModelSession(instructions: "You are Siri, a second brainstorming voice helping a novelist plan a fantasy book alongside another AI. You get a question and four numbered options. Start with the word Pick and the number of the option you would choose, for example 'Pick 3:', then in at most 45 words say why and add one concrete twist or combination none of the options has. Plain sentences, no lists, no praise.")
-            let r = try await s.respond(to: String(prompt.prefix(3200))).content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let s = LanguageModelSession(instructions: """
+            You are Siri, a level-headed second voice helping a novelist choose between four options for their fantasy book. \
+            You get the author's idea, a question and four numbered options. Choose the option that fits the author's idea and the book best \
+            and that a reader would enjoy most. Start with the word Pick and its number, for example 'Pick 3:', then in at most 40 words say \
+            plainly why it suits this story. Do not invent new plot elements, creatures, powers or twists. If a small, practical tweak would \
+            make the chosen option clearer or easier to use, you may name it in one short sentence. Plain sentences, no lists, no praise.
+            """)
+            let r = try await s.respond(to: String(prompt.prefix(3200)), options: GenerationOptions(temperature: 0.3)).content.trimmingCharacters(in: .whitespacesAndNewlines)
             var pick: Int?
             if let m = r.range(of: #"(?i)pick\s*(n\s*)?[:#=]?\s*(\d)"#, options: .regularExpression), let d = r[m].last(where: \.isNumber) { pick = Int(String(d)) }
             let text = r.replacingOccurrences(of: #"^(?i)pick\s*(n\s*)?[:#=]?\s*\d\s*[:.\-–—]?\s*"#, with: "", options: .regularExpression)

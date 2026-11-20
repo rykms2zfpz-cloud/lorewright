@@ -42,6 +42,8 @@ struct Project: Codable {
     var planIntroduced: [String] = [] // "step" and "step:entry" the session already got research / field lists for
     var planCard: PlanCard?           // the question on screen, so reopening needs no call
     var spark: String?                // the author's first idea, given when starting
+    var planChecked: [String] = []    // "step:entry" topics whose plausibility check is done
+    var planFixing: String?           // "step:entry" whose check problems are being fixed right now
 
     init(title: String) { self.title = title }
 
@@ -58,6 +60,8 @@ struct Project: Codable {
         planIntroduced = try c.decodeIfPresent([String].self, forKey: .planIntroduced) ?? []
         planCard = try c.decodeIfPresent(PlanCard.self, forKey: .planCard)
         spark = try c.decodeIfPresent(String.self, forKey: .spark)
+        planChecked = try c.decodeIfPresent([String].self, forKey: .planChecked) ?? []
+        planFixing = try c.decodeIfPresent(String.self, forKey: .planFixing)
     }
 }
 
@@ -153,6 +157,8 @@ final class ProjectStore: ObservableObject {
     @Published var planBusy = false
     @Published var planError: String?
     var planTurnRef: FieldRef?
+    @Published var checkNote: [String: String] = [:]   // "step:entry" -> Claude's word after a clean check
+    var pendingCheck: (StepDef, UUID)?   // a topic just finished: its plausibility check runs after this turn
     var editedRefs: Set<FieldRef> = []
     var museSession: String?
     @Published var guideKey: [String: String] = [:]   // step id -> field key the guide is on
